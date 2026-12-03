@@ -5,9 +5,16 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 test('Client 半：聚合快照 + 过滤 + 长轮询跳转', async () => {
   const captured = {}
+  const focusListeners = new Set()
   globalThis.window = {
     __ModuleLoader__: {
       load(module) { captured.module = module },
+    },
+    addEventListener(type, listener) {
+      if (type === 'focus') focusListeners.add(listener)
+    },
+    removeEventListener(type, listener) {
+      if (type === 'focus') focusListeners.delete(listener)
     },
   }
 
@@ -106,9 +113,16 @@ test('Client 半：聚合快照 + 过滤 + 长轮询跳转', async () => {
     assert.deepEqual(requests.opened, ['session-2'])
     assert.ok(requests.commands >= 1)
 
+    // 窗口重新获得焦点：即使状态表没变也补推一帧，Host 才能按「切回 DSH」收尾
+    const beforeFocus = requests.states.length
+    for (const listener of focusListeners) listener()
+    await delay(30)
+    assert.ok(requests.states.length > beforeFocus, '窗口 focus 应补推一帧快照')
+
     for (const dispose of cleanups.reverse()) {
       try { await dispose() } catch {}
     }
+    assert.equal(focusListeners.size, 0, '卸载时应移除 focus 监听')
   } finally {
     globalThis.fetch = originalFetch
     delete globalThis.window
