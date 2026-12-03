@@ -171,12 +171,15 @@ separately as `notices`:
 - the host also adds a `transient` "completed" row so the icon goes running → completed (badge +1);
   the × in the app's row posts `{type:"dismiss"}` and the host drops it (badge −1); the app's
   right-click "Dismiss All" posts the same command without `sessionId` to clear every row, as does the
-  session running/waiting again or the client reporting it unread. Transient rows live in host
-  memory only.
+  session running/waiting again or the client reporting it unread;
+  **bringing DSH back to the foreground also counts as read**: once the main view still holds the
+  session and DSH stops reporting it unread, the host clears the transient row after the settle
+  window — no need to click the banner or ×. Transient rows live in host memory only.
 
 Requires `dsh-status` **>= 0.4.3**; older apps ignore `notices` / `cancel` and behave as before.
 Silencing user-initiated stops requires the app at **>= 0.4.4 build 22**; dropping the "stopped"
-row/badge as well requires bridge **>= 0.1.6**.
+row/badge as well requires bridge **>= 0.1.6**; focus-to-read auto-clear requires bridge
+**>= 0.1.12** (no app update needed — any app follows the state row disappearing).
 
 ## Known limitations
 

@@ -105,7 +105,7 @@ function createFakeCtx() {
   }
 }
 
-async function setup() {
+async function setup(options = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'dsh-status-host-'))
   const stateDir = path.join(root, 'state')
   // 预先以宽松权限建目录，验证插件把已存在的 bridge 目录收紧到 0700
@@ -118,7 +118,7 @@ async function setup() {
   const fake = createFakeCtx()
   await fake.listen()
   const { apply } = await import('../index.js')
-  apply(fake.ctx, { appPath: fakeApp, fallbackNotifications: false })
+  apply(fake.ctx, { appPath: fakeApp, fallbackNotifications: false, ...options })
   const bridge = JSON.parse(await readFile(path.join(stateDir, 'bridge.json'), 'utf8'))
   const base = `http://127.0.0.1:${bridge.port}`
   const auth = { authorization: `Bearer ${bridge.token}` }
@@ -409,6 +409,49 @@ test('Host 桥：临时「已完成」行的竞态与清理', async () => {
     state = await getState()
     assert.equal(state.sessions.some((session) => session.id === 's-focus'), false)
     assert.deepEqual(state.counts, { waiting: 0, running: 0, completed: 0, stopped: 0, attention: 0 })
+  } finally {
+    await fake.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('Host 桥：把 DSH 切回前台即视为已读，自动清掉焦点临时行', async () => {
+  const { root, fake, base, auth } = await setup({ settleMs: 80 })
+  const post = (body) => jsonRequest(`${base}/dsh-status/client/state`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  const getState = async () => (await jsonRequest(`${base}/dsh-status/state`, { headers: auth })).body
+  const row = { id: 's-focus', title: '焦点', workspaceId: 'w', workspaceTitle: 'ws', running: true, unread: false, pending: null, updatedAt: 1 }
+  const focused = [{ id: 's-focus', title: '焦点', workspaceId: 'w', workspaceTitle: 'ws' }]
+  try {
+    await post({ version: 1, sentAt: Date.now(), sessions: [row], focused })
+    fake.ctx.emit('session/event', { id: 's-focus' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+
+    // 用户不在 DSH：客户端报 unread，临时行被真实未读行盖住；等过 settle 也不能自动清掉未读
+    await post({ version: 1, sentAt: Date.now() + 150, sessions: [{ ...row, running: false, unread: true }], focused })
+    await delay(250)
+    let state = await getState()
+    assert.equal(state.sessions.find((session) => session.id === 's-focus')?.status, 'completed')
+    assert.equal(state.sessions.find((session) => session.id === 's-focus')?.transient, undefined)
+
+    // 切回 DSH（主视图仍开着该会话）→ unread 清掉；快照已过 settle，临时行立刻消失
+    await post({ version: 1, sentAt: Date.now() + 400, sessions: [], focused })
+    state = await getState()
+    assert.equal(state.sessions.some((session) => session.id === 's-focus'), false)
+    assert.deepEqual(state.counts, { waiting: 0, running: 0, completed: 0, stopped: 0, attention: 0 })
+
+    // 已经在 DSH 里看着时跑完：读快照落在 settle 窗口内，到点后再清（不留在面板里）
+    await post({ version: 1, sentAt: Date.now(), sessions: [row], focused })
+    fake.ctx.emit('session/event', { id: 's-focus' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    await post({ version: 1, sentAt: Date.now() + 20, sessions: [], focused })
+    state = await getState()
+    assert.equal(state.sessions.find((session) => session.id === 's-focus')?.transient, true,
+      'settle 窗口内先保留临时行')
+    await delay(300)
+    state = await getState()
+    assert.equal(state.sessions.some((session) => session.id === 's-focus'), false, 'settle 到点后自动清掉')
   } finally {
     await fake.dispose()
     await rm(root, { recursive: true, force: true })

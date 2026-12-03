@@ -1,6 +1,6 @@
 {
   "name": "dsh-status-bridge",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "description": "Menu bar status + notifications for DeepSeek Harness: see running and waiting sessions at a glance, and get notified when one needs you. Pairs with the free DSH Status app.",
   "type": "module",
   "license": "MIT",

@@ -46,6 +46,8 @@ const HEARTBEAT_MS = 5_000
 
 export function apply(ctx, config = {}) {
   const bridgeDir = process.env.DSH_STATUS_DIR || path.join(homedir(), '.dsh-status')
+  // 测试可以缩短 settle 窗口；正式运行固定 3s。
+  const settleMs = Number.isFinite(config?.settleMs) ? Math.max(0, config.settleMs) : SETTLE_MS
   const bridgeFile = path.join(bridgeDir, 'bridge.json')
   const token = randomBytes(32).toString('hex')
   const startedAt = Date.now()
@@ -71,6 +73,7 @@ export function apply(ctx, config = {}) {
   let disposed = false
   let heartbeatTimer = null
   let appLaunchTimer = null
+  let focusPruneTimer = null
 
   const origin = ctx.webServer.getOrigin ? ctx.webServer.getOrigin() : `http://127.0.0.1:${ctx.webServer.port}`
   const port = ctx.webServer.port
@@ -233,6 +236,63 @@ export function apply(ctx, config = {}) {
     broadcastState()
   }
 
+  // ---------- 焦点会话「已读」清理 ----------
+
+  /**
+   * 最新 Client 快照里，某个临时完成行的状态：
+   *   - `stale`：快照早于 turn/end，不能据此判断；
+   *   - `active`：仍在运行 / 等回答 / 未读（用户还没回到这个会话）；
+   *   - `read`：DSH 已把它当作已读（主视图获得焦点、会话不再上报 unread），可以删临时行；
+   *   - `settling`：看起来已读，但快照在 turn/end 后 settle 窗口内，先等一拍（可能有在途旧快照）；
+   *   - `none`：没有这个临时行，或它已不在 DSH 主视图里。
+   */
+  function focusedCompletionReadState(id) {
+    const done = focusedCompletions.get(id)
+    if (!done || !snapshot || !focusedSessions.has(id)) return 'none'
+    const sentAt = typeof snapshot.sentAt === 'number' ? snapshot.sentAt : 0
+    if (sentAt <= done.at) return 'stale'
+    const entry = (snapshot.sessions ?? []).find((session) => session.id === id)
+    if (entry && (entry.running || entry.pending || entry.unread)) return 'active'
+    return sentAt > done.at + settleMs ? 'read' : 'settling'
+  }
+
+  /** 删掉已被 DSH 读掉的焦点临时行；`allowSettling` 只给 settle 定时器用。 */
+  function pruneReadFocusedCompletions({ allowSettling = false } = {}) {
+    let changed = false
+    for (const id of [...focusedCompletions.keys()]) {
+      const state = focusedCompletionReadState(id)
+      if (state !== 'read' && !(allowSettling && state === 'settling')) continue
+      focusedCompletions.delete(id)
+      changed = true
+    }
+    return changed
+  }
+
+  /**
+   * `settling` 的快照先不急着删：turn/end 后 3s 内可能还有在途旧快照（还写着 running）。
+   * 到点后若最新快照仍是「已读」，说明用户把 DSH 切回了前台且该会话开着——按微信式
+   * 语义视为已读，临时行和角标一起清掉。之后如果状态又变（新回合 / 未读），新快照会
+   * 取消或重排这个定时器。
+   */
+  function scheduleFocusedCompletionPrune() {
+    if (focusPruneTimer) {
+      clearTimeout(focusPruneTimer)
+      focusPruneTimer = null
+    }
+    if (!snapshot || focusedCompletions.size === 0) return
+    let nextDue = Infinity
+    for (const id of focusedCompletions.keys()) {
+      if (focusedCompletionReadState(id) !== 'settling') continue
+      nextDue = Math.min(nextDue, focusedCompletions.get(id).at + settleMs)
+    }
+    if (!Number.isFinite(nextDue)) return
+    focusPruneTimer = setTimeout(() => {
+      focusPruneTimer = null
+      if (pruneReadFocusedCompletions({ allowSettling: true })) broadcastState()
+      scheduleFocusedCompletionPrune()
+    }, Math.max(0, nextDue - Date.now()) + 100)
+  }
+
   // ---------- 命令 ----------
 
   function enqueueCommand(input) {
@@ -348,11 +408,15 @@ export function apply(ctx, config = {}) {
           const done = focusedCompletions.get(entry.id)
           if (!done) continue
           if (entry.running || entry.pending) {
-            if (sentAt > done.at + SETTLE_MS) focusedCompletions.delete(entry.id)
+            if (sentAt > done.at + settleMs) focusedCompletions.delete(entry.id)
           } else if (entry.unread && !focusedNow.has(entry.id)) {
             if (sentAt > done.at) focusedCompletions.delete(entry.id)
           }
         }
+        // 焦点会话被 DSH 读掉（主窗口重新获得焦点、会话仍开着）时，自动收掉临时完成行，
+        // 这样用户只要把 DSH 切回前台就算已读，不用再点通知或行尾 ×。
+        pruneReadFocusedCompletions()
+        scheduleFocusedCompletionPrune()
         lastPushAt = Date.now()
         broadcastState()
         return respondJson(res, 204, null)
@@ -468,6 +532,7 @@ export function apply(ctx, config = {}) {
       disposed = true
       if (heartbeatTimer) clearInterval(heartbeatTimer)
       if (appLaunchTimer) clearTimeout(appLaunchTimer)
+      if (focusPruneTimer) clearTimeout(focusPruneTimer)
       try { disposeSessionEvent?.() } catch {}
       try { disposeRoute?.() } catch {}
       for (const response of sseClients) {

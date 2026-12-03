@@ -118,6 +118,16 @@ window.__ModuleLoader__.load({
         if (ctx.sessions?.list?.subscribe) runtime.disposers.push(ctx.sessions.list.subscribe(scheduleFlush))
         if (ctx.workspaces?.list?.subscribe) runtime.disposers.push(ctx.workspaces.list.subscribe(scheduleFlush))
 
+        // 窗口重新获得焦点时立即上报：Host 用最新快照判断「主视图会话是否已被读掉」，
+        // 用户把 DSH 切回前台（会话仍开着）就自动清掉临时「已完成」行，不用再点通知。
+        // 即使状态表没变（例如本来就没有未读）也强制推一帧，让 Host 有机会按焦点收尾。
+        // 失焦时不强推：DSH 自己会把 completionUnread 置位并触发一次状态推送。
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          const onFocus = () => scheduleFlush()
+          window.addEventListener('focus', onFocus)
+          runtime.disposers.push(() => window.removeEventListener('focus', onFocus))
+        }
+
         ctx.effect(() => () => {
           runtime.stopped = true
           for (const dispose of runtime.disposers) {
