@@ -77,6 +77,41 @@ and sounds are limited without the app. Once the app connects, the plugin keeps
 quiet and the app owns notifications. Disable the fallback with
 `fallbackNotifications: false`.
 
+## WeChat notifications (optional)
+
+With the official WeChat ClawBot (Tencent iLink Bot API) the bridge can also push
+"completed / waiting / stopped" to your phone. This channel is independent of the
+menu bar app and of `fallbackNotifications`.
+
+One-time login (macOS; the QR code is rendered with CoreImage):
+
+```bash
+# when the plugin is installed in a profile
+node ~/.dsh/profiles/desktop/node_modules/dsh-status-bridge/scripts/wechat-login.mjs
+# after an npm release
+npx --package dsh-status-bridge dsh-status-wechat-login
+```
+
+1. A local page opens; scan the QR code with WeChat.
+2. Send the bot any message once (for example `hi`) to activate the conversation.
+3. Credentials are written to `~/.dsh-status/wechat.json` (mode 0600).
+
+Example message:
+
+```text
+✅ 完成 · Fix the login page
+dsh-status · 本轮已结束
+```
+
+Notes:
+
+- This uses the official ClawBot / iLink Bot API, not a personal-WeChat hook.
+- A WeChat account may only keep one ClawBot binding; scanning again replaces it.
+- The bot must receive one message first, otherwise the service rejects unsolicited
+  sends with `ret=-2 prepare failed`.
+- Turn it off with `config.wechat: false` or by deleting
+  `~/.dsh-status/wechat.json`. Treat `bot_token` as a credential.
+
 ## Commands
 
 - `/dsh-status` — show the bridge version, session counts, whether the menu bar
@@ -94,6 +129,8 @@ Override the plugin config from the profile's `cordis.patch.yml`:
     appPath: /Applications/DSH Status.app
     # Send basic macOS notifications when the app is not connected (default true)
     fallbackNotifications: true
+    # WeChat notifications: off (enabled by default when ~/.dsh-status/wechat.json exists)
+    wechat: false
 ```
 
 The app bundle is resolved in this order, and the first existing path is written

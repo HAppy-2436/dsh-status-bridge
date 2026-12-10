@@ -66,6 +66,39 @@ App 没连上时，插件在每次有意义的状态变化时发一条通知：
 没有 App 时点击跳转和提示音受限。App 连上后插件保持安静，由 App 接管通知。
 可用 `fallbackNotifications: false` 关闭。
 
+## 微信通知（可选）
+
+配合微信 ClawBot（腾讯 iLink Bot API），任务完成 / 待回答 / 出错停止时也会推到手机微信。
+这条通道独立于菜单栏 App：App 在不在都推，也不受 `fallbackNotifications` 影响。
+
+一次性绑定（需要 macOS；二维码用系统 CoreImage 渲染）：
+
+```bash
+# 插件已装到 profile 时（把 desktop 换成你的 profile 名）
+node ~/.dsh/profiles/desktop/node_modules/dsh-status-bridge/scripts/wechat-login.mjs
+# npm 发布后也可以
+npx --package dsh-status-bridge dsh-status-wechat-login
+```
+
+1. 浏览器会打开一个本机页面，用手机微信扫码；
+2. 扫完在微信里给这个 bot 发任意一句话（例如 `hi`）完成激活；
+3. 凭据写入 `~/.dsh-status/wechat.json`（0600），之后不需要再登录。
+
+消息示例：
+
+```text
+✅ 完成 · 修一下登录页
+dsh-status · 本轮已结束
+```
+
+说明与限制：
+
+- 微信侧用的是官方 ClawBot / iLink Bot API，不是个人微信协议外挂；
+- 一个微信号的 ClawBot 绑定可能只有一份，重复扫码会顶掉上一次授权；
+- 首次必须先给 bot 发一条消息，否则服务端会以 `ret=-2 prepare failed` 拒绝主动推送；
+- 只想关掉：`config.wechat: false`，或删除 `~/.dsh-status/wechat.json`；
+- `bot_token` 等同凭据，不要提交到仓库或贴到 issue。
+
 ## 命令
 
 - `/dsh-status` — 查看桥版本、会话计数、菜单栏 App 是否已安装，以及下载链接。
@@ -82,6 +115,8 @@ App 没连上时，插件在每次有意义的状态变化时发一条通知：
     appPath: /Applications/DSH Status.app
     # App 没连上时由插件发基础 macOS 通知（默认 true）
     fallbackNotifications: true
+    # 微信通知：关闭（默认只要 ~/.dsh-status/wechat.json 存在就开启）
+    wechat: false
 ```
 
 App 路径按以下顺序探测，把第一个存在的路径写进 `bridge.json` 的 `appPath` 字段：

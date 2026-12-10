@@ -13,6 +13,14 @@ import {
   pruneNotices,
 } from './lib/aggregate.js'
 import { planNotifications } from './lib/notify.js'
+import {
+  buildWechatSendBody,
+  describeWechatFailure,
+  formatWechatMessage,
+  isWechatSendOk,
+  normalizeWechatCreds,
+  wechatDedupeKey,
+} from './lib/wechat.js'
 
 /**
  * DSH Status 桥（Host 薄桥）：
@@ -85,6 +93,154 @@ export function apply(ctx, config = {}) {
   const APP_GRACE_MS = 10_000
   let lastAppSeenAt = 0
   let observedStatuses = new Map()
+
+  // 微信通知（可选）：~/.dsh-status/wechat.json 存在才启用，由 scripts/wechat-login.mjs 写入。
+  // 它是独立于 App 的第二通道，不影响「App 连上后插件保持安静」的 macOS 通知约定。
+  const wechatFile = path.join(bridgeDir, 'wechat.json')
+  const wechat = {
+    creds: null,
+    loaded: false,
+    observed: new Map(), // 独立的状态基线，避免和 fallback 通知互相吞事件
+    queue: [],
+    sentKeys: new Map(),
+    timer: null,
+    sending: false,
+    lastError: null,
+    lastSentAt: 0,
+    pausedUntil: 0,
+    uin: randomBytes(4).toString('base64'),
+  }
+
+  function wechatAllowed() {
+    if (config?.wechat === false) return false
+    return wechat.creds != null || existsSync(wechatFile)
+  }
+
+  function wechatCredsNow() {
+    if (config?.wechat === false) return null
+    if (wechat.creds) return wechat.creds
+    // 登录脚本可能在插件启动之后才写文件：每次事件都重试读一次，读不到就静默跳过。
+    let raw
+    try {
+      raw = JSON.parse(readFileSync(wechatFile, 'utf8'))
+    } catch {
+      return null
+    }
+    wechat.creds = normalizeWechatCreds(raw)
+    if (wechat.creds) {
+      console.info(`[dsh-status] wechat notifications enabled (${wechat.creds.botId || 'bot'})`)
+    }
+    return wechat.creds
+  }
+
+  function wechatPaused() {
+    return Date.now() < wechat.pausedUntil
+  }
+
+  function scheduleWechatFlush(delay = 0) {
+    if (disposed || wechat.timer || wechat.sending || wechat.queue.length === 0) return
+    const wait = Math.max(delay, wechat.pausedUntil - Date.now(), 0)
+    wechat.timer = setTimeout(() => {
+      wechat.timer = null
+      void flushWechat()
+    }, wait)
+  }
+
+  function enqueueWechat(text, key) {
+    if (!text || !wechatCredsNow()) return
+    const now = Date.now()
+    for (const [sentKey, at] of wechat.sentKeys) {
+      if (now - at > 120_000) wechat.sentKeys.delete(sentKey)
+    }
+    if (key) {
+      const at = wechat.sentKeys.get(key)
+      if (at && now - at < 60_000) return
+      wechat.sentKeys.set(key, now)
+    }
+    wechat.queue.push(text)
+    if (wechat.queue.length > 20) wechat.queue.splice(0, wechat.queue.length - 20)
+    scheduleWechatFlush()
+  }
+
+  async function postWechat(creds, text, contextToken) {
+    const body = buildWechatSendBody({
+      toUserId: creds.toUserId,
+      text,
+      contextToken,
+      clientId: randomBytes(16).toString('hex'),
+    })
+    const response = await fetch(`${creds.baseurl}/ilink/bot/sendmessage`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        AuthorizationType: 'ilink_bot_token',
+        Authorization: `Bearer ${creds.botToken}`,
+        'X-WECHAT-UIN': wechat.uin,
+        'iLink-App-Id': 'bot',
+        'iLink-App-ClientVersion': '196609',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    })
+    const raw = await response.text()
+    let parsed = null
+    try { parsed = JSON.parse(raw) } catch {}
+    return { http: response.status, body: parsed, raw: raw.slice(0, 200) }
+  }
+
+  async function deliverWechat(creds, text) {
+    // 优先带 context_token（锁定会话）；它过期时再按「最近活跃会话」补发一次。
+    if (creds.contextToken) {
+      const first = await postWechat(creds, text, creds.contextToken)
+      if (isWechatSendOk(first.http, first.body)) return first
+      const second = await postWechat(creds, text, '')
+      if (isWechatSendOk(second.http, second.body)) return second
+      throw new Error(describeWechatFailure(second))
+    }
+    const result = await postWechat(creds, text, '')
+    if (isWechatSendOk(result.http, result.body)) return result
+    throw new Error(describeWechatFailure(result))
+  }
+
+  async function flushWechat() {
+    if (disposed || wechat.sending) return
+    const creds = wechatCredsNow()
+    const text = wechat.queue.shift()
+    if (!creds || !text) return
+    wechat.sending = true
+    try {
+      await deliverWechat(creds, text)
+      wechat.lastSentAt = Date.now()
+      wechat.lastError = null
+    } catch (error) {
+      const message = String(error?.message ?? error)
+      wechat.lastError = { at: Date.now(), message }
+      // 不刷屏：失败后停 5 分钟，期间不排新消息（通知丢了比重复轰炸好）。
+      wechat.pausedUntil = Date.now() + 5 * 60_000
+      wechat.queue.length = 0
+      console.warn(`[dsh-status] 微信通知发送失败：${message}`)
+    } finally {
+      wechat.sending = false
+      if (wechat.queue.length > 0 && !wechatPaused()) scheduleWechatFlush(2_500)
+    }
+  }
+
+  function maybeNotifyWechat(state) {
+    const creds = wechatCredsNow()
+    if (!creds) return
+    const { events, next } = planNotifications(wechat.observed, state.sessions)
+    wechat.observed = next
+    for (const event of events) {
+      const session = state.sessions.find((entry) => entry.id === event.id)
+      const text = formatWechatMessage({
+        status: event.status,
+        title: event.title,
+        project: session?.workspaceTitle,
+        pending: session?.pending?.summary,
+      })
+      enqueueWechat(text, wechatDedupeKey(event.id, event.status))
+    }
+  }
 
   // ---------- bridge.json ----------
 
@@ -166,6 +322,14 @@ export function apply(ctx, config = {}) {
         : 'Menu bar app: not installed — basic notifications are active.',
     ]
     if (!appPath) lines.push(`Optional menu bar panel: ${APP_URL}`)
+    const wechatCreds = wechatCredsNow()
+    if (wechat.lastError) {
+      lines.push(`WeChat: last send failed (${wechat.lastError.message})`)
+    } else if (wechatCreds) {
+      lines.push(`WeChat: ready${wechatCreds.botId ? ` (${wechatCreds.botId})` : ''}`)
+    } else {
+      lines.push('WeChat: not configured (run dsh-status-wechat-login once)')
+    }
     if (!state.client.connected) lines.push('DSH client snapshot: not connected yet.')
     return lines.join('\n')
   }
@@ -181,9 +345,11 @@ export function apply(ctx, config = {}) {
   }
 
   function broadcastState() {
-    if (sseClients.size === 0 && !fallbackNotifications) return
+    // 微信通知要在没有 App / 关掉 macOS fallback 时也独立成立。
+    if (sseClients.size === 0 && !fallbackNotifications && !wechatAllowed()) return
     const state = currentState()
     maybeNotifyFallback(state)
+    maybeNotifyWechat(state)
     if (sseClients.size === 0) return
     const payload = `event: state\ndata: ${JSON.stringify(state)}\n\n`
     for (const response of sseClients) {
@@ -213,8 +379,9 @@ export function apply(ctx, config = {}) {
       // 用户主动停止：清掉上一轮可能残留的临时「已完成」行，且不生成新 notice / 临时行。
       focusedCompletions.delete(session.id)
     } else if (focus) {
+      const noticeStatus = noticeStatusFor(kind)
       focusedCompletions.set(session.id, {
-        kind: noticeStatusFor(kind),
+        kind: noticeStatus,
         at,
         title: focus.title,
         workspaceId: focus.workspaceId,
@@ -232,6 +399,16 @@ export function apply(ctx, config = {}) {
         }),
         ...notices,
       ])
+      // 焦点会话跑完没有状态行，这条 notice 是唯一的完成信号；微信通道单独推一次。
+      // 同一会话的 completed/stopped 在 60s 内只推一条（与状态迁移通道共用去重键）。
+      enqueueWechat(
+        formatWechatMessage({
+          status: noticeStatus,
+          title: focus.title,
+          project: focus.workspaceTitle,
+        }),
+        wechatDedupeKey(session.id, noticeStatus),
+      )
     }
     broadcastState()
   }
@@ -533,6 +710,8 @@ export function apply(ctx, config = {}) {
       if (heartbeatTimer) clearInterval(heartbeatTimer)
       if (appLaunchTimer) clearTimeout(appLaunchTimer)
       if (focusPruneTimer) clearTimeout(focusPruneTimer)
+      if (wechat.timer) clearTimeout(wechat.timer)
+      wechat.queue.length = 0
       try { disposeSessionEvent?.() } catch {}
       try { disposeRoute?.() } catch {}
       for (const response of sseClients) {

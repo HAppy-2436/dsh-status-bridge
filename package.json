@@ -1,6 +1,6 @@
 {
   "name": "dsh-status-bridge",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "description": "Menu bar status + notifications for DeepSeek Harness: see running and waiting sessions at a glance, and get notified when one needs you. Pairs with the free DSH Status app.",
   "type": "module",
   "license": "MIT",
@@ -28,7 +28,10 @@
     "menubar",
     "status",
     "session",
-    "bridge"
+    "bridge",
+    "wechat",
+    "weixin",
+    "clawbot"
   ],
   "exports": {
     ".": "./index.js",
@@ -46,7 +49,9 @@
     "locale/*.json",
     "icon.svg",
     "docs/protocol.md",
-    "README.zh.md"
+    "README.zh.md",
+    "lib/wechat.js",
+    "scripts/wechat-login.mjs"
   ],
   "dsh": {
     "bundle": {
@@ -65,10 +70,13 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "check": "node --check index.js && node --check client.js && node --check lib/aggregate.js && node --check lib/notify.js"
+    "check": "node --check index.js && node --check client.js && node --check lib/aggregate.js && node --check lib/notify.js && node --check lib/wechat.js && node --check scripts/wechat-login.mjs"
   },
   "engines": {
     "node": ">=20",
     "dsh": ">=0.2.2-rc.2 <0.3.0"
+  },
+  "bin": {
+    "dsh-status-wechat-login": "./scripts/wechat-login.mjs"
   }
 }

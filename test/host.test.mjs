@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { readFileSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -453,6 +453,61 @@ test('Host 桥：把 DSH 切回前台即视为已读，自动清掉焦点临时�
     state = await getState()
     assert.equal(state.sessions.some((session) => session.id === 's-focus'), false, 'settle 到点后自动清掉')
   } finally {
+    await fake.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('WeChat: a focused completion pushes exactly one message', async () => {
+  const { root, stateDir, fake, base } = await setup()
+  const realFetch = globalThis.fetch
+  const sent = []
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.url
+    if (url.includes('/ilink/bot/sendmessage')) {
+      sent.push(JSON.parse(init.body))
+      return new Response(JSON.stringify({ message_id: 1 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    return realFetch(input, init)
+  }
+  try {
+    await writeFile(path.join(stateDir, 'wechat.json'), JSON.stringify({
+      bot_token: 'bot:secret',
+      ilink_bot_id: 'bot-1@im.bot',
+      ilink_user_id: 'user-1@im.wechat',
+      baseurl: 'https://ilinkai.weixin.qq.com',
+    }), { mode: 0o600 })
+
+    const snapshot = {
+      version: 1,
+      sessions: [
+        { id: 's-focus', title: '修登录页', workspaceId: 'w1', workspaceTitle: 'example-app', running: true, unread: false, pending: null },
+      ],
+      focused: [
+        { id: 's-focus', title: '修登录页', workspaceId: 'w1', workspaceTitle: 'example-app' },
+      ],
+    }
+    await jsonRequest(`${base}/dsh-status/client/state`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(snapshot),
+    })
+    fake.ctx.emit('session/event', { id: 's-focus' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+
+    const deadline = Date.now() + 2_000
+    while (sent.length === 0 && Date.now() < deadline) await delay(20)
+
+    assert.equal(sent.length, 1, 'one turn/end should produce one WeChat message')
+    assert.equal(sent[0].msg.to_user_id, 'user-1@im.wechat')
+    assert.equal(
+      sent[0].msg.item_list[0].text_item.text,
+      '✅ 完成 · 修登录页\nexample-app · 本轮已结束',
+    )
+  } finally {
+    globalThis.fetch = realFetch
     await fake.dispose()
     await rm(root, { recursive: true, force: true })
   }
