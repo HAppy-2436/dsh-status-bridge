@@ -55,10 +55,16 @@ Host 插件启动时写 `~/.dsh-status/bridge.json`（权限 0600，原子写入
   "notices": [ SessionNotice, ... ],       // 焦点会话跑完的一次性通知（见下）
   "wechat": {                              // 可选增量：微信 ClawBot 通道状态（旧 App 忽略）
     "configured": true,                    // ~/.dsh-status/wechat.json 是否存在且可用
-    "enabled": true                        // 当前是否推送；App 右键菜单可切换
+    "enabled": true,                       // 当前是否推送；App 右键菜单可切换
+    "needsActivation": false               // true = iLink 活跃会话过期，等用户给 bot 发消息
   }
 }
 ```
+
+微信推送被 `ret=-2` / `errcode=-14` 拒绝（iLink 活跃会话过期）时，Host 进入
+`wechat.needsActivation = true`，只保留最后一条待发消息，并启动一次 `getupdates` 长轮询；
+收到任意入站消息后捕获新的 `context_token`、写入 `wechat.json`、补发那条失败消息并回到正常。
+关闭微信或卸载插件会中止这个长轮询；旧 App 忽略该字段。
 
 ### SessionNotice
 

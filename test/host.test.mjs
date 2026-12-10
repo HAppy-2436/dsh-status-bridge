@@ -541,7 +541,7 @@ test('WeChat toggle: the App command persists and suppresses sends', async () =>
     }), { mode: 0o600 })
 
     const initial = await jsonRequest(`${base}/dsh-status/state`, { headers: auth })
-    assert.deepEqual(initial.body.wechat, { configured: true, enabled: true })
+    assert.deepEqual(initial.body.wechat, { configured: true, enabled: true, needsActivation: false })
 
     const off = await jsonRequest(`${base}/dsh-status/command`, {
       method: 'POST',
@@ -550,7 +550,7 @@ test('WeChat toggle: the App command persists and suppresses sends', async () =>
     })
     assert.equal(off.status, 200)
     const disabledState = await jsonRequest(`${base}/dsh-status/state`, { headers: auth })
-    assert.deepEqual(disabledState.body.wechat, { configured: true, enabled: false })
+    assert.deepEqual(disabledState.body.wechat, { configured: true, enabled: false, needsActivation: false })
 
     const focused = [{ id: 's-toggle', title: '关掉的会话', workspaceId: 'w1', workspaceTitle: 'example-app' }]
     await jsonRequest(`${base}/dsh-status/client/state`, {
@@ -577,7 +577,7 @@ test('WeChat toggle: the App command persists and suppresses sends', async () =>
     })
     assert.equal(on.status, 200)
     const enabledState = await jsonRequest(`${base}/dsh-status/state`, { headers: auth })
-    assert.deepEqual(enabledState.body.wechat, { configured: true, enabled: true })
+    assert.deepEqual(enabledState.body.wechat, { configured: true, enabled: true, needsActivation: false })
 
     // 换一个会话，避开同一 session/status 的 60s 去重。
     const focused2 = [{ id: 's-toggle2', title: '打开的会话', workspaceId: 'w1', workspaceTitle: 'example-app' }]
@@ -600,6 +600,88 @@ test('WeChat toggle: the App command persists and suppresses sends', async () =>
     while (sent.length === 0 && Date.now() < deadline) await delay(20)
     assert.equal(sent.length, 1)
     assert.match(sent[0].msg.item_list[0].text_item.text, /这条可以发出。/)
+  } finally {
+    globalThis.fetch = realFetch
+    await fake.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('WeChat reactivation: -2 waits for the next inbound and retries', async () => {
+  const { root, stateDir, fake, base, auth } = await setup()
+  const realFetch = globalThis.fetch
+  const sent = []
+  let sends = 0
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.url
+    if (url.includes('/sendmessage')) {
+      sends += 1
+      sent.push(JSON.parse(init.body))
+      const payload = sends === 1
+        ? { ret: -2, errmsg: 'prepare failed' }
+        : { message_id: 9 }
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (url.includes('/getupdates')) {
+      await delay(120)
+      return new Response(JSON.stringify({
+        ret: 0,
+        msgs: [{ context_token: 'ctx-new' }],
+        get_updates_buf: 'buf-1',
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return realFetch(input, init)
+  }
+  try {
+    await writeFile(path.join(stateDir, 'wechat.json'), JSON.stringify({
+      bot_token: 'bot:secret',
+      ilink_bot_id: 'bot-1@im.bot',
+      ilink_user_id: 'user-1@im.wechat',
+      baseurl: 'https://ilinkai.weixin.qq.com',
+    }), { mode: 0o600 })
+
+    const focused = [{ id: 's-reactivate', title: '断线恢复', workspaceId: 'w1', workspaceTitle: 'example-app' }]
+    await jsonRequest(`${base}/dsh-status/client/state`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        sessions: [{ ...focused[0], running: true, unread: false, pending: null }],
+        focused,
+      }),
+    })
+    fake.ctx.emit('session/event', { id: 's-reactivate' }, {
+      type: 'assistant/message',
+      data: { message: { role: 'assistant', content: [{ type: 'text', text: '需要重新激活后补发。' }] } },
+    })
+    fake.ctx.emit('session/event', { id: 's-reactivate' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+
+    let state
+    const waitFor = async (predicate, timeout = 3_000) => {
+      const deadline = Date.now() + timeout
+      while (Date.now() < deadline) {
+        state = await jsonRequest(`${base}/dsh-status/state`, { headers: auth })
+        if (predicate(state.body)) return state.body
+        await delay(20)
+      }
+      return state?.body
+    }
+
+    const waiting = await waitFor((body) => body.wechat?.needsActivation === true)
+    assert.equal(waiting.wechat.needsActivation, true)
+    assert.equal(sent.length, 1, 'the first attempt fails before activation')
+
+    const recovered = await waitFor((body) => body.wechat?.needsActivation === false && sent.length >= 2)
+    assert.equal(recovered.wechat.needsActivation, false)
+    assert.equal(sent.length, 2, 'the pending message is retried once')
+    assert.equal(sent[1].msg.context_token, 'ctx-new')
+    assert.match(sent[1].msg.item_list[0].text_item.text, /需要重新激活后补发。/)
+
+    const saved = JSON.parse(await readFile(path.join(stateDir, 'wechat.json'), 'utf8'))
+    assert.equal(saved.contextToken, 'ctx-new')
   } finally {
     globalThis.fetch = realFetch
     await fake.dispose()

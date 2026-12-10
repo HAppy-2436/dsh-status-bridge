@@ -115,7 +115,10 @@ Notes:
 - This uses the official ClawBot / iLink Bot API, not a personal-WeChat hook.
 - A WeChat account may only keep one ClawBot binding; scanning again replaces it.
 - The bot must receive one message first, otherwise the service rejects unsolicited
-  sends with `ret=-2 prepare failed`.
+  sends with `ret=-2 prepare failed`. The iLink active session also expires after a
+  long idle period. The bridge then shows "waiting for activation" and long-polls once;
+  sending the bot any message makes it capture the new context and retry the failed
+  notification. App 0.4.6 build 25+ labels the menu item "微信通知（待激活）".
 - With App 0.4.6+, the menu bar right-click menu shows a "微信通知" toggle above
   Do Not Disturb. Turn it off there, with `config.wechat: false`, or by deleting
   `~/.dsh-status/wechat.json`. Treat `bot_token` as a credential.

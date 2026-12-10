@@ -116,6 +116,10 @@ export function apply(ctx, config = {}) {
     pausedUntil: 0,
     // 重新打开的时间点：早于它完成的回合不再补发（关闭期间攒下的事件不重放）。
     enabledSince: 0,
+    // iLink 活跃会话过期后进入待激活：只保留最后一条待重试消息，并长轮询等下一条入站。
+    needsActivation: false,
+    pending: null,
+    activation: null,
     uin: randomBytes(4).toString('base64'),
   }
 
@@ -142,10 +146,16 @@ export function apply(ctx, config = {}) {
   }
 
   function wechatState() {
-    if (!wechat.creds && !existsSync(wechatFile)) return { configured: false, enabled: false }
+    if (!wechat.creds && !existsSync(wechatFile)) {
+      return { configured: false, enabled: false, needsActivation: false }
+    }
     const creds = wechatCredsNow()
-    if (!creds) return { configured: false, enabled: false }
-    return { configured: true, enabled: creds.enabled !== false }
+    if (!creds) return { configured: false, enabled: false, needsActivation: false }
+    return {
+      configured: true,
+      enabled: creds.enabled !== false,
+      needsActivation: wechat.needsActivation,
+    }
   }
 
   function setWechatEnabled(enabled) {
@@ -158,6 +168,12 @@ export function apply(ctx, config = {}) {
         wechat.timer = null
       }
       wechat.queue.length = 0
+      wechat.pending = null
+      wechat.needsActivation = false
+      if (wechat.activation) {
+        wechat.activation.abort()
+        wechat.activation = null
+      }
     }
     try {
       const raw = JSON.parse(readFileSync(wechatFile, 'utf8'))
@@ -190,6 +206,11 @@ export function apply(ctx, config = {}) {
     const creds = wechatCredsNow()
     if (!text || !creds || creds.enabled === false) return
     if (typeof at === 'number' && at < wechat.enabledSince) return
+    if (wechat.needsActivation) {
+      // 待激活期间只保留最后一条：恢复后补发它，不补发更早的积压。
+      wechat.pending = { text, at: typeof at === 'number' ? at : Date.now() }
+      return
+    }
     const now = Date.now()
     for (const [sentKey, at] of wechat.sentKeys) {
       if (now - at > 120_000) wechat.sentKeys.delete(sentKey)
@@ -199,7 +220,7 @@ export function apply(ctx, config = {}) {
       if (at && now - at < 60_000) return
       wechat.sentKeys.set(key, now)
     }
-    wechat.queue.push(text)
+    wechat.queue.push({ text, at: typeof at === 'number' ? at : Date.now() })
     if (wechat.queue.length > 20) wechat.queue.splice(0, wechat.queue.length - 20)
     scheduleWechatFlush()
   }
@@ -237,17 +258,24 @@ export function apply(ctx, config = {}) {
       if (isWechatSendOk(first.http, first.body)) return first
       const second = await postWechat(creds, text, '')
       if (isWechatSendOk(second.http, second.body)) return second
-      throw new Error(describeWechatFailure(second))
+      throw wechatFailure(second)
     }
     const result = await postWechat(creds, text, '')
     if (isWechatSendOk(result.http, result.body)) return result
-    throw new Error(describeWechatFailure(result))
+    throw wechatFailure(result)
+  }
+
+  function wechatFailure(result) {
+    const error = new Error(describeWechatFailure(result))
+    error.code = typeof result?.body?.ret === 'number' ? result.body.ret : result?.body?.errcode
+    return error
   }
 
   async function flushWechat() {
     if (disposed || wechat.sending) return
     const creds = wechatCredsNow()
-    const text = wechat.queue.shift()
+    const item = wechat.queue.shift()
+    const text = item?.text
     if (!creds || !text) return
     wechat.sending = true
     try {
@@ -257,14 +285,103 @@ export function apply(ctx, config = {}) {
     } catch (error) {
       const message = String(error?.message ?? error)
       wechat.lastError = { at: Date.now(), message }
-      // 不刷屏：失败后停 5 分钟，期间不排新消息（通知丢了比重复轰炸好）。
-      wechat.pausedUntil = Date.now() + 5 * 60_000
-      wechat.queue.length = 0
+      if (error?.code === -2 || error?.code === -14) {
+        // iLink 的活跃会话过期：进入待激活，只留最后一条消息，长轮询等你给 bot 发一句话。
+        wechat.needsActivation = true
+        wechat.pending = { text, at: item?.at ?? Date.now() }
+        wechat.queue.length = 0
+        startWechatActivation()
+        broadcastState()
+      } else {
+        // 其它失败不刷屏：停 5 分钟（网络/鉴权问题重试也没用）。
+        wechat.pausedUntil = Date.now() + 5 * 60_000
+        wechat.queue.length = 0
+      }
       console.warn(`[dsh-status] 微信通知发送失败：${message}`)
     } finally {
       wechat.sending = false
       if (wechat.queue.length > 0 && !wechatPaused()) scheduleWechatFlush(2_500)
     }
+  }
+
+  function persistWechatContext(token) {
+    try {
+      const raw = JSON.parse(readFileSync(wechatFile, 'utf8'))
+      raw.contextToken = token
+      raw.contextAt = Date.now()
+      const temporary = `${wechatFile}.tmp`
+      writeFileSync(temporary, JSON.stringify(raw, null, 2), { mode: 0o600 })
+      chmodSync(temporary, 0o600)
+      renameSync(temporary, wechatFile)
+    } catch (error) {
+      console.warn('[dsh-status] 保存微信上下文失败：', error?.message ?? error)
+    }
+  }
+
+  /**
+   * 待激活：iLink 的活跃会话过期后，主动发送会被 `ret=-2 prepare failed` 拒绝。
+   * 这里只做一次 getupdates 长轮询（不是常驻）：用户给 bot 发任意消息 → 捕获新的
+   * `context_token` → 持久化 → 把失败的那条消息补发出去 → 回到正常。
+   * 关掉微信、插件卸载或用户一直不发消息时，最多挂 12 小时。
+   */
+  function startWechatActivation() {
+    if (disposed || wechat.activation || !wechat.creds) return
+    const controller = new AbortController()
+    wechat.activation = controller
+    const botToken = wechat.creds.botToken
+    const baseurl = wechat.creds.baseurl
+    const deadline = Date.now() + 12 * 60 * 60 * 1000
+    ;(async () => {
+      let buf = ''
+      while (!disposed && !controller.signal.aborted && Date.now() < deadline) {
+        let body
+        try {
+          const response = await fetch(`${baseurl}/ilink/bot/getupdates`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              AuthorizationType: 'ilink_bot_token',
+              Authorization: `Bearer ${botToken}`,
+              'X-WECHAT-UIN': wechat.uin,
+              'iLink-App-Id': 'bot',
+              'iLink-App-ClientVersion': '196609',
+            },
+            body: JSON.stringify({
+              get_updates_buf: buf,
+              base_info: { channel_version: '3.0.1', bot_agent: 'openclaw-weixin' },
+            }),
+            signal: AbortSignal.timeout(45_000),
+          })
+          body = await response.json()
+        } catch {
+          if (!controller.signal.aborted) await new Promise((resolve) => setTimeout(resolve, 2_000))
+          continue
+        }
+        if (controller.signal.aborted) return
+        if (typeof body?.get_updates_buf === 'string' && body.get_updates_buf !== '') {
+          buf = body.get_updates_buf
+        }
+        for (const message of Array.isArray(body?.msgs) ? body.msgs : []) {
+          const token = message?.context_token
+          if (typeof token !== 'string' || token === '') continue
+          wechat.creds = { ...wechat.creds, contextToken: token }
+          persistWechatContext(token)
+          wechat.needsActivation = false
+          const pending = wechat.pending
+          wechat.pending = null
+          wechat.activation = null
+          controller.abort()
+          if (pending) {
+            wechat.queue.push({ text: pending.text, at: pending.at })
+            scheduleWechatFlush()
+          }
+          broadcastState()
+          console.info('[dsh-status] 微信通知已重新激活')
+          return
+        }
+      }
+      wechat.activation = null
+    })()
   }
 
   function maybeNotifyWechat(state) {
@@ -375,7 +492,9 @@ export function apply(ctx, config = {}) {
     ]
     if (!appPath) lines.push(`Optional menu bar panel: ${APP_URL}`)
     const wechatCreds = wechatCredsNow()
-    if (wechat.lastError) {
+    if (wechat.needsActivation) {
+      lines.push('WeChat: waiting for activation (send the bot a message)')
+    } else if (wechat.lastError) {
       lines.push(`WeChat: last send failed (${wechat.lastError.message})`)
     } else if (wechatCreds) {
       const suffix = wechatCreds.enabled === false ? 'configured, disabled' : 'ready'
@@ -803,6 +922,10 @@ export function apply(ctx, config = {}) {
       if (appLaunchTimer) clearTimeout(appLaunchTimer)
       if (focusPruneTimer) clearTimeout(focusPruneTimer)
       if (wechat.timer) clearTimeout(wechat.timer)
+      if (wechat.activation) {
+        wechat.activation.abort()
+        wechat.activation = null
+      }
       wechat.queue.length = 0
       try { disposeSessionEvent?.() } catch {}
       try { disposeRoute?.() } catch {}
