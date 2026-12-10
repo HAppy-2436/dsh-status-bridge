@@ -495,6 +495,10 @@ test('WeChat: a focused completion pushes exactly one message', async () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(snapshot),
     })
+    fake.ctx.emit('session/event', { id: 's-focus' }, {
+      type: 'assistant/message',
+      data: { message: { role: 'assistant', content: [{ type: 'text', text: '登录页的报错已经修好。' }] } },
+    })
     fake.ctx.emit('session/event', { id: 's-focus' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
 
     const deadline = Date.now() + 2_000
@@ -504,7 +508,7 @@ test('WeChat: a focused completion pushes exactly one message', async () => {
     assert.equal(sent[0].msg.to_user_id, 'user-1@im.wechat')
     assert.equal(
       sent[0].msg.item_list[0].text_item.text,
-      '✅ 完成 · 修登录页\nexample-app · 本轮已结束',
+      '✅ 完成 · 修登录页\nexample-app · 本轮已结束\n\n登录页的报错已经修好。',
     )
   } finally {
     globalThis.fetch = realFetch

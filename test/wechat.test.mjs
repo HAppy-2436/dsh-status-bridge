@@ -4,6 +4,7 @@ import {
   buildWechatSendBody,
   cleanWechatText,
   describeWechatFailure,
+  extractAssistantText,
   formatWechatMessage,
   isWechatSendOk,
   normalizeWechatCreds,
@@ -22,7 +23,7 @@ test('formats completed, waiting and stopped messages', () => {
       project: '示例项目',
       pending: '要我改成 A 还是 B？',
     }),
-    '⏳ 待回答 · 修一下登录页\n示例项目 · 要我改成 A 还是 B？',
+    '⏳ 待回答 · 修一下登录页\n示例项目 · 等待你的回复\n\n要我改成 A 还是 B？',
   )
   assert.equal(
     formatWechatMessage({ status: 'waiting', title: '修一下', project: '示例项目' }),
@@ -121,4 +122,77 @@ test('describes failures without leaking credentials', () => {
   )
   assert.equal(describeWechatFailure({ http: 502, body: null }), 'HTTP 502')
   assert.equal(describeWechatFailure(null), 'unknown error')
+})
+
+test('extracts text blocks from an assistant message', () => {
+  assert.equal(
+    extractAssistantText({
+      content: [
+        { type: 'reasoning', text: '思考' },
+        { type: 'text', text: '第一段' },
+        { type: 'tool-call', id: 't', name: 'bash', arguments: '{}' },
+        { type: 'text', text: '第二段' },
+      ],
+    }),
+    '第一段\n第二段',
+  )
+  assert.equal(extractAssistantText({ content: [] }), '')
+  assert.equal(extractAssistantText({}), '')
+  assert.equal(extractAssistantText(null), '')
+})
+
+test('includes the last assistant text and cleans light Markdown', () => {
+  assert.equal(
+    formatWechatMessage({
+      status: 'completed',
+      title: '修登录页',
+      project: '示例项目',
+      detail: '第一段\n\n## 小标题\n\n**加粗**\n\n```js\nconst a = 1\n```',
+    }),
+    '✅ 完成 · 修登录页\n示例项目 · 本轮已结束\n\n第一段\n\n小标题\n\n加粗\n\nconst a = 1',
+  )
+  assert.equal(
+    formatWechatMessage({
+      status: 'waiting',
+      title: '修登录页',
+      project: '示例项目',
+      pending: '要不要改成 A？',
+      detail: '要不要改成 A？',
+    }),
+    '⏳ 待回答 · 修登录页\n示例项目 · 等待你的回复\n\n要不要改成 A？',
+  )
+  assert.equal(
+    formatWechatMessage({
+      status: 'stopped',
+      title: '修登录页',
+      project: '示例项目',
+      error: 'Connection error.',
+      detail: '已经改到一半。',
+    }),
+    '⚠️ 已停止 · 修登录页\n示例项目 · 任务已停止：Connection error.\n\n已经改到一半。',
+  )
+})
+
+test('drops link targets and quote markers from the preview', () => {
+  assert.equal(
+    formatWechatMessage({
+      status: 'completed',
+      title: '发版',
+      project: '示例项目',
+      detail: '> 见 [发布页](https://example.com/x) 和 ![截图](https://example.com/y.png)',
+    }),
+    '✅ 完成 · 发版\n示例项目 · 本轮已结束\n\n见 发布页 和',
+  )
+})
+
+test('bounds the assistant preview', () => {
+  const message = formatWechatMessage({
+    status: 'completed',
+    title: '长任务',
+    project: '示例项目',
+    detail: '字'.repeat(5_000),
+  })
+  assert.ok(message.endsWith('…'))
+  const body = message.split('\n\n')[1]
+  assert.equal(body.length, 1_200)
 })

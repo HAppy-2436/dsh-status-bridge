@@ -101,7 +101,14 @@ Example message:
 ```text
 ✅ 完成 · Fix the login page
 dsh-status · 本轮已结束
+
+The login page error is fixed: the root cause was…
 ```
+
+By default the message includes the **first 1200 characters of the last assistant
+reply** (code fences and heading markers stripped). Waiting messages carry the
+question text, stopped messages carry the error. Set `config.wechatDetail: false`
+to send only the title and status.
 
 Notes:
 
@@ -131,6 +138,8 @@ Override the plugin config from the profile's `cordis.patch.yml`:
     fallbackNotifications: true
     # WeChat notifications: off (enabled by default when ~/.dsh-status/wechat.json exists)
     wechat: false
+    # Omit the last assistant text preview (default: include up to 1200 chars)
+    wechatDetail: false
 ```
 
 The app bundle is resolved in this order, and the first existing path is written

@@ -89,7 +89,13 @@ npx --package dsh-status-bridge dsh-status-wechat-login
 ```text
 ✅ 完成 · 修一下登录页
 dsh-status · 本轮已结束
+
+登录页的报错已经修好：根因是……
 ```
+
+默认会带上**最后一条 assistant 回复的前 1200 字**（去掉代码围栏与标题标记），
+「待回答」带问题正文、「出错停止」带错误信息，这样在手机上就能看个大概。
+不想要正文预览时设 `config.wechatDetail: false`，只发标题和状态。
 
 说明与限制：
 
@@ -117,6 +123,8 @@ dsh-status · 本轮已结束
     fallbackNotifications: true
     # 微信通知：关闭（默认只要 ~/.dsh-status/wechat.json 存在就开启）
     wechat: false
+    # 微信消息里不带最后一条回复的正文预览（默认带，最长 1200 字）
+    wechatDetail: false
 ```
 
 App 路径按以下顺序探测，把第一个存在的路径写进 `bridge.json` 的 `appPath` 字段：

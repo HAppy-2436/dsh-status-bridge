@@ -16,6 +16,7 @@ import { planNotifications } from './lib/notify.js'
 import {
   buildWechatSendBody,
   describeWechatFailure,
+  extractAssistantText,
   formatWechatMessage,
   isWechatSendOk,
   normalizeWechatCreds,
@@ -97,6 +98,11 @@ export function apply(ctx, config = {}) {
   // 微信通知（可选）：~/.dsh-status/wechat.json 存在才启用，由 scripts/wechat-login.mjs 写入。
   // 它是独立于 App 的第二通道，不影响「App 连上后插件保持安静」的 macOS 通知约定。
   const wechatFile = path.join(bridgeDir, 'wechat.json')
+  const wechatDetail = config?.wechatDetail !== false
+  // 每条通知带上「最后一条 assistant 文本」，用户不用切回 DSH 就能看到结果；
+  // turn/start 会清掉上一轮的缓存，避免出错回合把上一轮的回答当成这一轮的。
+  const lastAssistantText = new Map() // sessionId -> text（最多 8k 字符）
+  const lastTurnError = new Map() // sessionId -> turn/end 的 error.message
   const wechat = {
     creds: null,
     loaded: false,
@@ -237,6 +243,8 @@ export function apply(ctx, config = {}) {
         title: event.title,
         project: session?.workspaceTitle,
         pending: session?.pending?.summary,
+        detail: wechatDetail ? lastAssistantText.get(event.id) : '',
+        error: lastTurnError.get(event.id),
       })
       enqueueWechat(text, wechatDedupeKey(event.id, event.status))
     }
@@ -363,12 +371,37 @@ export function apply(ctx, config = {}) {
 
   function onSessionEvent(session, event) {
     if (disposed || !session || !event) return
+    // 新回合开始：上一轮的正文/错误不能带到这一轮（尤其是这一轮出错、没有新正文时）。
+    if (event.type === 'turn/start') {
+      lastAssistantText.delete(session.id)
+      lastTurnError.delete(session.id)
+      return
+    }
+    if (event.type === 'assistant/message') {
+      const text = extractAssistantText(event.data?.message)
+      if (text !== '') {
+        lastAssistantText.delete(session.id)
+        lastAssistantText.set(session.id, text.slice(0, 8_000))
+        if (lastAssistantText.size > 500) {
+          lastAssistantText.delete(lastAssistantText.keys().next().value)
+        }
+      }
+      return
+    }
     if (event.type !== 'turn/end') return
     const reason = event.data?.reason
     const kind = reason?.kind ?? 'completed'
     const cancel = abortCauseOf(reason)
     const userStop = kind === 'aborted' && cancel === 'user'
     const at = Date.now()
+    const detail = wechatDetail ? (lastAssistantText.get(session.id) ?? '') : ''
+    const error = typeof reason?.error?.message === 'string' ? reason.error.message : ''
+    if (error !== '') {
+      lastTurnError.set(session.id, error)
+      if (lastTurnError.size > 500) lastTurnError.delete(lastTurnError.keys().next().value)
+    } else {
+      lastTurnError.delete(session.id)
+    }
     lastTurn.set(session.id, { kind, ...(cancel ? { cancel } : {}), at })
     // 焦点会话跑完：DSH 不置 completionUnread（用户正看着它），桥按 turn/end 补一条通知，
     // 不产生状态行、不计入 counts / 角标。见 docs/protocol.md §2「notices」。
@@ -406,6 +439,8 @@ export function apply(ctx, config = {}) {
           status: noticeStatus,
           title: focus.title,
           project: focus.workspaceTitle,
+          detail,
+          error,
         }),
         wechatDedupeKey(session.id, noticeStatus),
       )
