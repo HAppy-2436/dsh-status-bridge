@@ -137,6 +137,7 @@ function saveCreds({ botToken, botId, userId, baseurl, contextToken }) {
     ilink_user_id: userId,
     baseurl: baseurl || BASE,
     boundAt: new Date().toISOString(),
+    enabled: true,
     ...(contextToken ? { contextToken, contextAt: Date.now() } : {}),
   }
   const temporary = `${CREDS}.tmp`

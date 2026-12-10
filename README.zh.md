@@ -102,7 +102,8 @@ dsh-status · 本轮已结束
 - 微信侧用的是官方 ClawBot / iLink Bot API，不是个人微信协议外挂；
 - 一个微信号的 ClawBot 绑定可能只有一份，重复扫码会顶掉上一次授权；
 - 首次必须先给 bot 发一条消息，否则服务端会以 `ret=-2 prepare failed` 拒绝主动推送；
-- 只想关掉：`config.wechat: false`，或删除 `~/.dsh-status/wechat.json`；
+- 配好之后，菜单栏 App 的右键菜单会在「勿扰模式」上方出现「微信通知」开关（App ≥ 0.4.6）；
+- 只想关掉：`config.wechat: false`，删除 `~/.dsh-status/wechat.json`，或用上面的菜单开关；
 - `bot_token` 等同凭据，不要提交到仓库或贴到 issue。
 
 ## 命令

@@ -116,7 +116,8 @@ Notes:
 - A WeChat account may only keep one ClawBot binding; scanning again replaces it.
 - The bot must receive one message first, otherwise the service rejects unsolicited
   sends with `ret=-2 prepare failed`.
-- Turn it off with `config.wechat: false` or by deleting
+- With App 0.4.6+, the menu bar right-click menu shows a "微信通知" toggle above
+  Do Not Disturb. Turn it off there, with `config.wechat: false`, or by deleting
   `~/.dsh-status/wechat.json`. Treat `bot_token` as a credential.
 
 ## Commands

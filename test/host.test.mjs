@@ -516,3 +516,93 @@ test('WeChat: a focused completion pushes exactly one message', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('WeChat toggle: the App command persists and suppresses sends', async () => {
+  const { root, stateDir, fake, base, auth } = await setup()
+  const realFetch = globalThis.fetch
+  const sent = []
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.url
+    if (url.includes('/ilink/bot/sendmessage')) {
+      sent.push(JSON.parse(init.body))
+      return new Response(JSON.stringify({ message_id: 1 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    return realFetch(input, init)
+  }
+  try {
+    await writeFile(path.join(stateDir, 'wechat.json'), JSON.stringify({
+      bot_token: 'bot:secret',
+      ilink_bot_id: 'bot-1@im.bot',
+      ilink_user_id: 'user-1@im.wechat',
+      baseurl: 'https://ilinkai.weixin.qq.com',
+    }), { mode: 0o600 })
+
+    const initial = await jsonRequest(`${base}/dsh-status/state`, { headers: auth })
+    assert.deepEqual(initial.body.wechat, { configured: true, enabled: true })
+
+    const off = await jsonRequest(`${base}/dsh-status/command`, {
+      method: 'POST',
+      headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'wechat', enabled: false }),
+    })
+    assert.equal(off.status, 200)
+    const disabledState = await jsonRequest(`${base}/dsh-status/state`, { headers: auth })
+    assert.deepEqual(disabledState.body.wechat, { configured: true, enabled: false })
+
+    const focused = [{ id: 's-toggle', title: '关掉的会话', workspaceId: 'w1', workspaceTitle: 'example-app' }]
+    await jsonRequest(`${base}/dsh-status/client/state`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        sessions: [{ ...focused[0], running: true, unread: false, pending: null }],
+        focused,
+      }),
+    })
+    fake.ctx.emit('session/event', { id: 's-toggle' }, {
+      type: 'assistant/message',
+      data: { message: { role: 'assistant', content: [{ type: 'text', text: '这条不应该发出。' }] } },
+    })
+    fake.ctx.emit('session/event', { id: 's-toggle' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    await delay(150)
+    assert.equal(sent.length, 0, 'a disabled channel must not send')
+
+    const on = await jsonRequest(`${base}/dsh-status/command`, {
+      method: 'POST',
+      headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'wechat', enabled: true }),
+    })
+    assert.equal(on.status, 200)
+    const enabledState = await jsonRequest(`${base}/dsh-status/state`, { headers: auth })
+    assert.deepEqual(enabledState.body.wechat, { configured: true, enabled: true })
+
+    // 换一个会话，避开同一 session/status 的 60s 去重。
+    const focused2 = [{ id: 's-toggle2', title: '打开的会话', workspaceId: 'w1', workspaceTitle: 'example-app' }]
+    await jsonRequest(`${base}/dsh-status/client/state`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        sessions: [{ ...focused2[0], running: true, unread: false, pending: null }],
+        focused: focused2,
+      }),
+    })
+    fake.ctx.emit('session/event', { id: 's-toggle2' }, {
+      type: 'assistant/message',
+      data: { message: { role: 'assistant', content: [{ type: 'text', text: '这条可以发出。' }] } },
+    })
+    fake.ctx.emit('session/event', { id: 's-toggle2' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+
+    const deadline = Date.now() + 2_000
+    while (sent.length === 0 && Date.now() < deadline) await delay(20)
+    assert.equal(sent.length, 1)
+    assert.match(sent[0].msg.item_list[0].text_item.text, /这条可以发出。/)
+  } finally {
+    globalThis.fetch = realFetch
+    await fake.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})

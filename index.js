@@ -114,6 +114,8 @@ export function apply(ctx, config = {}) {
     lastError: null,
     lastSentAt: 0,
     pausedUntil: 0,
+    // 重新打开的时间点：早于它完成的回合不再补发（关闭期间攒下的事件不重放）。
+    enabledSince: 0,
     uin: randomBytes(4).toString('base64'),
   }
 
@@ -139,6 +141,38 @@ export function apply(ctx, config = {}) {
     return wechat.creds
   }
 
+  function wechatState() {
+    if (!wechat.creds && !existsSync(wechatFile)) return { configured: false, enabled: false }
+    const creds = wechatCredsNow()
+    if (!creds) return { configured: false, enabled: false }
+    return { configured: true, enabled: creds.enabled !== false }
+  }
+
+  function setWechatEnabled(enabled) {
+    if (!wechat.creds) return false
+    wechat.creds = { ...wechat.creds, enabled }
+    if (enabled) wechat.enabledSince = Date.now()
+    if (!enabled) {
+      if (wechat.timer) {
+        clearTimeout(wechat.timer)
+        wechat.timer = null
+      }
+      wechat.queue.length = 0
+    }
+    try {
+      const raw = JSON.parse(readFileSync(wechatFile, 'utf8'))
+      raw.enabled = enabled
+      const temporary = `${wechatFile}.tmp`
+      writeFileSync(temporary, JSON.stringify(raw, null, 2), { mode: 0o600 })
+      chmodSync(temporary, 0o600)
+      renameSync(temporary, wechatFile)
+    } catch (error) {
+      console.warn('[dsh-status] 保存微信通知开关失败：', error?.message ?? error)
+    }
+    broadcastState()
+    return true
+  }
+
   function wechatPaused() {
     return Date.now() < wechat.pausedUntil
   }
@@ -152,8 +186,10 @@ export function apply(ctx, config = {}) {
     }, wait)
   }
 
-  function enqueueWechat(text, key) {
-    if (!text || !wechatCredsNow()) return
+  function enqueueWechat(text, key, at) {
+    const creds = wechatCredsNow()
+    if (!text || !creds || creds.enabled === false) return
+    if (typeof at === 'number' && at < wechat.enabledSince) return
     const now = Date.now()
     for (const [sentKey, at] of wechat.sentKeys) {
       if (now - at > 120_000) wechat.sentKeys.delete(sentKey)
@@ -236,8 +272,13 @@ export function apply(ctx, config = {}) {
     if (!creds) return
     const { events, next } = planNotifications(wechat.observed, state.sessions)
     wechat.observed = next
+    // 关闭时仍推进基线：重新打开后不应该补发关闭期间攒下的事件。
+    if (creds.enabled === false) return
     for (const event of events) {
       const session = state.sessions.find((entry) => entry.id === event.id)
+      // 关闭期间完成、重新打开后才出现在派生行里的回合不应补发；waiting 用 since，
+      // completed/stopped 用 lastTurn.at（临时行的 since 可能是后来补行的时间）。
+      const eventAt = event.status === 'waiting' ? session?.since : session?.lastTurn?.at
       const text = formatWechatMessage({
         status: event.status,
         title: event.title,
@@ -246,7 +287,7 @@ export function apply(ctx, config = {}) {
         detail: wechatDetail ? lastAssistantText.get(event.id) : '',
         error: lastTurnError.get(event.id),
       })
-      enqueueWechat(text, wechatDedupeKey(event.id, event.status))
+      enqueueWechat(text, wechatDedupeKey(event.id, event.status), eventAt)
     }
   }
 
@@ -306,7 +347,7 @@ export function apply(ctx, config = {}) {
 
   function currentState() {
     const enriched = snapshot ? { ...snapshot, sessions: withHostTitles(snapshot.sessions) } : null
-    return buildBridgeState({
+    const state = buildBridgeState({
       snapshot: enriched,
       lastTurn,
       sinceCache,
@@ -317,6 +358,9 @@ export function apply(ctx, config = {}) {
       lastPushAt,
       now: Date.now(),
     })
+    // 协议 v1 增量：旧 App 忽略该字段；旧 Host 不下发时 App 按未配置处理。
+    state.wechat = wechatState()
+    return state
   }
 
   function statusReport() {
@@ -334,7 +378,8 @@ export function apply(ctx, config = {}) {
     if (wechat.lastError) {
       lines.push(`WeChat: last send failed (${wechat.lastError.message})`)
     } else if (wechatCreds) {
-      lines.push(`WeChat: ready${wechatCreds.botId ? ` (${wechatCreds.botId})` : ''}`)
+      const suffix = wechatCreds.enabled === false ? 'configured, disabled' : 'ready'
+      lines.push(`WeChat: ${suffix}${wechatCreds.botId ? ` (${wechatCreds.botId})` : ''}`)
     } else {
       lines.push('WeChat: not configured (run dsh-status-wechat-login once)')
     }
@@ -443,6 +488,7 @@ export function apply(ctx, config = {}) {
           error,
         }),
         wechatDedupeKey(session.id, noticeStatus),
+        at,
       )
     }
     broadcastState()
@@ -590,6 +636,17 @@ export function apply(ctx, config = {}) {
             changed = true
           }
           if (changed) broadcastState()
+          return respondJson(res, 200, { ok: true })
+        }
+        // App 右键菜单「微信通知」：开关持久化到 wechat.json，桥立即生效。
+        if (body.type === 'wechat') {
+          if (typeof body.enabled !== 'boolean') {
+            return respondJson(res, 400, { error: 'bad-command' })
+          }
+          if (!wechatCredsNow()) {
+            return respondJson(res, 409, { error: 'wechat-not-configured' })
+          }
+          setWechatEnabled(body.enabled)
           return respondJson(res, 200, { ok: true })
         }
         if (body.type !== 'openSession' || typeof body.sessionId !== 'string') {

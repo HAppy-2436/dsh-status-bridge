@@ -77,6 +77,7 @@ test('normalizes the credential file', () => {
       ilink_user_id: ' user-1@im.wechat ',
       baseurl: 'https://ilinkai.weixin.qq.com///',
       contextToken: 'ctx',
+      enabled: true,
     }),
     {
       botToken: 'bot:secret',
@@ -84,6 +85,7 @@ test('normalizes the credential file', () => {
       toUserId: 'user-1@im.wechat',
       baseurl: 'https://ilinkai.weixin.qq.com',
       contextToken: 'ctx',
+      enabled: true,
     },
   )
   assert.equal(normalizeWechatCreds(null), null)
@@ -92,6 +94,8 @@ test('normalizes the credential file', () => {
   const defaults = normalizeWechatCreds({ bot_token: 'b', ilink_user_id: 'u' })
   assert.equal(defaults.baseurl, 'https://ilinkai.weixin.qq.com')
   assert.equal(defaults.contextToken, '')
+  assert.equal(defaults.enabled, true)
+  assert.equal(normalizeWechatCreds({ bot_token: 'b', ilink_user_id: 'u', enabled: false }).enabled, false)
 })
 
 test('recognizes accepted and rejected send responses', () => {

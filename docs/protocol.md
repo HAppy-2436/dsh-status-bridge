@@ -52,7 +52,11 @@ Host 插件启动时写 `~/.dsh-status/bridge.json`（权限 0600，原子写入
   },
   "sessions": [ SessionRow, ... ],         // 只含非空闲的**顶层**会话
   "subagents": [ SubagentRow, ... ],       // 子智能体会话：仅用于面板展示，不计入 counts
-  "notices": [ SessionNotice, ... ]        // 焦点会话跑完的一次性通知（见下）
+  "notices": [ SessionNotice, ... ],       // 焦点会话跑完的一次性通知（见下）
+  "wechat": {                              // 可选增量：微信 ClawBot 通道状态（旧 App 忽略）
+    "configured": true,                    // ~/.dsh-status/wechat.json 是否存在且可用
+    "enabled": true                        // 当前是否推送；App 右键菜单可切换
+  }
 }
 ```
 
@@ -199,7 +203,7 @@ Client 快照不再报该会话 unread，Host 也会在 settle 窗口（3s）后
 | --- | --- | --- |
 | `GET` | `/dsh-status/state` | 返回当前 `BridgeState`（无状态时也返回结构，sessions 为空、client.connected=false） |
 | `GET` | `/dsh-status/stream` | SSE 推送：连接后立即发一条 `event: state`，之后每次状态变化发一条；每 5s 发 `: ping` 注释保活 |
-| `POST` | `/dsh-status/command` | 请求体 `{ "type": "openSession", "sessionId": "session-..." }`；返回 `{ "ok": true, "requestId": "..." }`；无法入队返回 503/400。`{ "type": "dismiss", "sessionId": "..." }` 删除临时「已完成」行，返回 `{ "ok": true }`；不带 `sessionId` 表示全部忽略（App 右键菜单「全部忽略」） |
+| `POST` | `/dsh-status/command` | 请求体 `{ "type": "openSession", "sessionId": "session-..." }`；返回 `{ "ok": true, "requestId": "..." }`；无法入队返回 503/400。`{ "type": "dismiss", "sessionId": "..." }` 删除临时「已完成」行，返回 `{ "ok": true }`；不带 `sessionId` 表示全部忽略（App 右键菜单「全部忽略」）。`{ "type": "wechat", "enabled": false }` 开关微信推送并持久化到 `wechat.json`；未配置返回 409 |
 | `GET` | `/dsh-status/health` | 无需鉴权，返回 `{ "ok": true, "version": 1 }`，供 App 判断端口存活 |
 
 SSE 示例：
