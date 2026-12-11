@@ -64,7 +64,7 @@ Host 插件启动时写 `~/.dsh-status/bridge.json`（权限 0600，原子写入
 微信推送被 `ret=-2` / `errcode=-14` 拒绝（iLink 活跃会话过期）时，Host 进入
 `wechat.needsActivation = true`，只保留最后一条待发消息，并启动一次 `getupdates` 长轮询；
 收到任意入站消息后捕获新的 `context_token`、写入 `wechat.json`、补发那条失败消息并回到正常。
-关闭微信或卸载插件会中止这个长轮询；旧 App 忽略该字段。
+这个长轮询不设固定期限，关闭微信、卸载/重载插件才会中止；旧 App 忽略该字段。
 
 ### SessionNotice
 

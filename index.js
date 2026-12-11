@@ -322,7 +322,7 @@ export function apply(ctx, config = {}) {
    * 待激活：iLink 的活跃会话过期后，主动发送会被 `ret=-2 prepare failed` 拒绝。
    * 这里只做一次 getupdates 长轮询（不是常驻）：用户给 bot 发任意消息 → 捕获新的
    * `context_token` → 持久化 → 把失败的那条消息补发出去 → 回到正常。
-   * 关掉微信、插件卸载或用户一直不发消息时，最多挂 12 小时。
+   * 这条长轮询不设固定期限：撤销（关微信/卸载/重载）前一直等你。
    */
   function startWechatActivation() {
     if (disposed || wechat.activation || !wechat.creds) return
@@ -330,10 +330,12 @@ export function apply(ctx, config = {}) {
     wechat.activation = controller
     const botToken = wechat.creds.botToken
     const baseurl = wechat.creds.baseurl
-    const deadline = Date.now() + 12 * 60 * 60 * 1000
+    console.info('[dsh-status] 微信待激活：等待给 bot 发消息…')
     ;(async () => {
       let buf = ''
-      while (!disposed && !controller.signal.aborted && Date.now() < deadline) {
+      let errorDelay = 2_000
+      // 不设固定期限：只有关闭微信、卸载/重载插件或捕获到入站消息才结束。
+      while (!disposed && !controller.signal.aborted) {
         let body
         try {
           const response = await fetch(`${baseurl}/ilink/bot/getupdates`, {
@@ -354,9 +356,13 @@ export function apply(ctx, config = {}) {
           })
           body = await response.json()
         } catch {
-          if (!controller.signal.aborted) await new Promise((resolve) => setTimeout(resolve, 2_000))
+          if (!controller.signal.aborted) {
+            await new Promise((resolve) => setTimeout(resolve, errorDelay))
+            errorDelay = Math.min(errorDelay * 2, 30_000)
+          }
           continue
         }
+        errorDelay = 2_000
         if (controller.signal.aborted) return
         if (typeof body?.get_updates_buf === 'string' && body.get_updates_buf !== '') {
           buf = body.get_updates_buf
@@ -381,7 +387,10 @@ export function apply(ctx, config = {}) {
         }
       }
       wechat.activation = null
-    })()
+    })().catch((error) => {
+      wechat.activation = null
+      console.warn('[dsh-status] 微信待激活轮询异常：', error?.message ?? error)
+    })
   }
 
   function maybeNotifyWechat(state) {
