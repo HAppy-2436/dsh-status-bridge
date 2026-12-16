@@ -211,10 +211,12 @@ Host 每 5 秒（心跳）以及收到 `schedule/changed` 事件时调用
 （epoch ms；没有有效时间时省略）。暂停/已结束的任务不计入，读取不会激活任何会话。
 DSH 没有 Schedule 服务或读取失败时省略 `schedules` 字段（App 视为未知）。
 
-App **≥ 0.4.7 build 26** 在用户打开「设置 → 后台 → 定时任务时阻止睡眠」后，依据
-`schedules.active > 0` 保持 `PreventUserIdleSystemSleep` 断言；这只让 Mac 不因闲置而睡眠
-（屏幕仍可关闭、锁屏）。合盖或手动睡眠仍会中断 DSH 宿主，唤醒后由 DSH 按自身规则补投递。
-需要桥 **≥ 0.1.17**；旧桥不下发 `schedules` 时 App 的该开关不生效（但不会有副作用）。
+App **≥ 0.4.7 build 27** 在用户打开「设置 → 后台 → 定时任务时阻止睡眠」后，仅在**插电**、
+`schedules.active > 0` 且 `nextRunAt - now ≤ 10 小时`（已到期等待投递也算）时保持
+`PreventUserIdleSystemSleep` 断言；拔电、暂停/结束或下次运行在 10 小时以外时释放。这只让 Mac
+不因闲置而睡眠（屏幕仍可关闭、锁屏）；下次运行从 10 小时外进入窗口时 App 到点重判。
+合盖或手动睡眠仍会中断 DSH 宿主，唤醒后由 DSH 按自身规则补投递。需要桥 **≥ 0.1.17**；
+旧桥不下发 `schedules` 时 App 的该开关不生效（但不会有副作用）。
 
 ## 已知限制
 
