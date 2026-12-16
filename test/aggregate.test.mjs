@@ -11,6 +11,7 @@ import {
   noticeStatusFor,
   pruneNotices,
   statusOf,
+  summarizeSchedules,
   summarizePending,
 } from '../lib/aggregate.js'
 
@@ -43,6 +44,27 @@ test('summarizePending：问题 / 计划审阅 / 审批 / 未知形状', () => {
   )
   assert.deepEqual(summarizePending({ kind: 'other' }), { kind: 'other', summary: null })
   assert.equal(summarizePending(null), null)
+})
+
+test('summarizeSchedules：活动数 + 最早下次运行，异常输入不伪造摘要', () => {
+  const next = '2030-01-02T03:04:05.678Z'
+  assert.deepEqual(
+    summarizeSchedules({
+      items: [{ id: 't1', status: 'active', scheduledAt: next }],
+      shown: 1, total: 3, limit: 1, offset: 0,
+    }),
+    { active: 3, nextRunAt: Date.parse(next) }
+  )
+  assert.deepEqual(summarizeSchedules({ items: [], shown: 0, total: 0, limit: 1, offset: 0 }), { active: 0 })
+  assert.deepEqual(
+    summarizeSchedules({ items: [{ status: 'paused', scheduledAt: next }], total: 1 }),
+    { active: 1 }
+  )
+  assert.deepEqual(summarizeSchedules({ items: [{ status: 'active', scheduledAt: 'not-a-date' }], total: 1 }), { active: 1 })
+  assert.equal(summarizeSchedules(null), null)
+  assert.equal(summarizeSchedules({}), null)
+  assert.equal(summarizeSchedules({ total: -1, items: [] }), null)
+  assert.equal(summarizeSchedules({ total: '2', items: [] }), null)
 })
 
 test('buildBridgeState：合并、排序、计数与 since 稳定', () => {

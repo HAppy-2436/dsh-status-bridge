@@ -57,6 +57,10 @@ Host 插件启动时写 `~/.dsh-status/bridge.json`（权限 0600，原子写入
     "configured": true,                    // ~/.dsh-status/wechat.json 是否存在且可用
     "enabled": true,                       // 当前是否推送；App 右键菜单可切换
     "needsActivation": false               // true = iLink 活跃会话过期，等用户给 bot 发消息
+  },
+  "schedules": {                           // 可选增量：Host 的定时任务摘要（旧 App 忽略）
+    "active": 2,                           // 已开启（status=active）的任务数；暂停/已结束不计
+    "nextRunAt": 1762324800000             // 最早的下次计划运行时间（ms）；没有有效时间时省略
   }
 }
 ```
@@ -65,6 +69,11 @@ Host 插件启动时写 `~/.dsh-status/bridge.json`（权限 0600，原子写入
 `wechat.needsActivation = true`，只保留最后一条待发消息，并启动一次 `getupdates` 长轮询；
 收到任意入站消息后捕获新的 `context_token`、写入 `wechat.json`、补发那条失败消息并回到正常。
 这个长轮询不设固定期限，关闭微信、卸载/重载插件才会中止；旧 App 忽略该字段。
+
+`schedules` 由 Host 调 `ScheduleService.list({ active: true, limit: 1 })` 得到，只读、不激活会话；
+Host 每 5 秒心跳与 `schedule/changed` 事件时刷新摘要并（有变化时）广播。
+DSH 没有 Schedule 服务或读取失败时省略该字段（按未知处理，不等于没有任务）。旧桥不发送该字段；
+App 用它判断「有已开启的定时任务时阻止闲置睡眠」（桥 ≥ 0.1.17 才有）。
 
 ### SessionNotice
 

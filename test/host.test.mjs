@@ -58,13 +58,15 @@ function createFakeCtx() {
       return () => commandDefs.delete(definition.name)
     },
   }
+  const services = new Map()
 
   const ctx = {
     webServer,
     connection,
     commands,
     get(service) {
-      return service === 'commands' ? commands : undefined
+      if (service === 'commands') return commands
+      return services.get(service)
     },
     // 模拟 Cordis 的 `ctx.inject(deps, callback)`：回调拿到一个声明了依赖的子 ctx。
     inject(deps, callback) {
@@ -93,6 +95,7 @@ function createFakeCtx() {
     listeners,
     injectCalls,
     commandDefs,
+    services,
     async listen() {
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
     },
@@ -118,11 +121,25 @@ async function setup(options = {}) {
   const fake = createFakeCtx()
   await fake.listen()
   const { apply } = await import('../index.js')
-  apply(fake.ctx, { appPath: fakeApp, fallbackNotifications: false, ...options })
+  const { services = {}, ...config } = options
+  for (const [name, service] of Object.entries(services)) fake.services.set(name, service)
+  apply(fake.ctx, { appPath: fakeApp, fallbackNotifications: false, ...config })
   const bridge = JSON.parse(await readFile(path.join(stateDir, 'bridge.json'), 'utf8'))
   const base = `http://127.0.0.1:${bridge.port}`
   const auth = { authorization: `Bearer ${bridge.token}` }
   return { root, stateDir, fakeApp, fake, bridge, base, auth }
+}
+
+/** 等 Host 异步刷新完 Schedule 摘要后，再读 /state。 */
+async function waitForState(base, auth, predicate, timeout = 2_000) {
+  const deadline = Date.now() + timeout
+  let last = null
+  while (Date.now() < deadline) {
+    last = await jsonRequest(`${base}/dsh-status/state`, { headers: auth })
+    if (last.status === 200 && predicate(last.body)) return last.body
+    await delay(15)
+  }
+  return last?.body
 }
 
 async function jsonRequest(url, options = {}) {
@@ -686,5 +703,78 @@ test('WeChat reactivation: -2 waits for the next inbound and retries', async () 
     globalThis.fetch = realFetch
     await fake.dispose()
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('Schedule 摘要：只统计已开启任务，变更后刷新并省略无效的下次时间', async () => {
+  const tasks = [
+    { id: 't-early', status: 'active', scheduledAt: '2030-01-02T03:04:05.000Z' },
+    { id: 't-late', status: 'active', scheduledAt: '2030-02-03T04:05:06.000Z' },
+    { id: 't-paused', status: 'paused', scheduledAt: '2029-01-01T00:00:00.000Z' },
+    { id: 't-ended', status: 'ended', scheduledAt: '2029-01-01T00:00:00.000Z' },
+  ]
+  const requests = []
+  const schedule = {
+    async list(request) {
+      requests.push(request)
+      const matching = tasks.filter((task) => request?.active !== true || task.status === 'active')
+      const offset = request?.offset ?? 0
+      const limit = request?.limit ?? 100
+      const items = matching.slice(offset, offset + limit)
+      return { items, shown: items.length, total: matching.length, limit, offset }
+    },
+  }
+  const { root, fake, base, auth } = await setup({ services: { schedule } })
+  try {
+    const first = await waitForState(base, auth, (body) => body.schedules?.active === 2)
+    assert.deepEqual(requests[0], { active: true, limit: 1 })
+    assert.equal(first.schedules.active, 2)
+    assert.equal(first.schedules.nextRunAt, Date.parse(tasks[0].scheduledAt))
+
+    // 最早的任务暂停：事件触发立即重读，下次运行时间换到下一条活动任务。
+    tasks[0].status = 'paused'
+    fake.ctx.emit('schedule/changed')
+    const second = await waitForState(base, auth, (body) => body.schedules?.active === 1)
+    assert.equal(second.schedules.nextRunAt, Date.parse(tasks[1].scheduledAt))
+
+    // 全部暂停/结束：active 归零、不再有 nextRunAt（App 据此释放睡眠断言）。
+    tasks[1].status = 'ended'
+    fake.ctx.emit('schedule/changed')
+    const third = await waitForState(base, auth, (body) => body.schedules?.active === 0)
+    assert.deepEqual(third.schedules, { active: 0 })
+    assert.equal('nextRunAt' in third.schedules, false)
+  } finally {
+    await fake.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('Schedule 不可用或读取失败：不下发 schedules，不误触发防睡眠', async () => {
+  const warn = console.warn
+  console.warn = () => {}
+  try {
+    const schedule = { async list() { throw new Error('schedule store unavailable') } }
+    const { root, fake, base, auth } = await setup({ services: { schedule } })
+    try {
+      await delay(30)
+      const failed = await jsonRequest(`${base}/dsh-status/state`, { headers: auth })
+      assert.equal(failed.status, 200)
+      assert.equal('schedules' in failed.body, false)
+    } finally {
+      await fake.dispose()
+      await rm(root, { recursive: true, force: true })
+    }
+
+    const bare = await setup()
+    try {
+      const state = await jsonRequest(`${bare.base}/dsh-status/state`, { headers: bare.auth })
+      assert.equal(state.status, 200)
+      assert.equal('schedules' in state.body, false)
+    } finally {
+      await bare.fake.dispose()
+      await rm(bare.root, { recursive: true, force: true })
+    }
+  } finally {
+    console.warn = warn
   }
 })

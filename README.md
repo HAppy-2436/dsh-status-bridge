@@ -30,7 +30,7 @@ The plugin has two halves:
 
 | File | Role |
 | --- | --- |
-| `index.js` | Host bridge: registers the `/dsh-status` routes (state / SSE / commands), listens for `turn/end` to tell completed from stopped turns, writes `~/.dsh-status/bridge.json`, sends standalone notifications, and optionally launches the app |
+| `index.js` | Host bridge: registers the `/dsh-status` routes (state / SSE / commands), listens for `turn/end` to tell completed from stopped turns, reports a Schedule summary for the app's sleep prevention, writes `~/.dsh-status/bridge.json`, sends standalone notifications, and optionally launches the app |
 | `client.js` | Client half (runs inside the DSH renderer, no UI): aggregates `uiSession` / `sessions` / `workspaces` state and pushes it to the host; long-polls for `uiWorkspace.openSession` commands |
 | `lib/aggregate.js` | Pure functions: state derivation, counting and snapshot validation (shared by the host and the tests) |
 | `lib/notify.js` | Pure functions: which session-state transitions deserve a standalone notification |
@@ -230,6 +230,21 @@ Requires `dsh-status` **>= 0.4.3**; older apps ignore `notices` / `cancel` and b
 Silencing user-initiated stops requires the app at **>= 0.4.4 build 22**; dropping the "stopped"
 row/badge as well requires bridge **>= 0.1.6**; focus-to-read auto-clear requires bridge
 **>= 0.1.12** (no app update needed — any app follows the state row disappearing).
+
+## Schedule summary (for sleep prevention)
+
+On every 5-second heartbeat and on `schedule/changed`, the host calls
+`ScheduleService.list({ active: true, limit: 1 })` and reports `{ active, nextRunAt? }` in
+`BridgeState.schedules`: `active` is the number of enabled scheduled tasks and `nextRunAt` is the
+earliest next planned run (epoch ms; omitted when unavailable). Paused and ended tasks do not
+count, and the read never activates a session. When DSH has no Schedule service or the read fails,
+the field is omitted (the app treats it as unknown).
+
+App **>= 0.4.7 build 26** uses `schedules.active > 0` to hold
+`PreventUserIdleSystemSleep` while the user has enabled "Prevent sleep for scheduled tasks".
+This only blocks idle system sleep (the screen may still turn off and lock); closing the lid or
+manual sleep still suspends the DSH host, and DSH catches up on missed deliveries after wake.
+Requires bridge **>= 0.1.17**; with an older bridge the app switch has no effect.
 
 ## Known limitations
 

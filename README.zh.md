@@ -26,7 +26,7 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `index.js` | Host 桥：注册 `/dsh-status` 路由（状态 / SSE / 命令），监听 `turn/end` 区分「已完成」与「已停止」、给焦点会话补 `notices`，写 `~/.dsh-status/bridge.json`，发独立通知，可选拉起 App |
+| `index.js` | Host 桥：注册 `/dsh-status` 路由（状态 / SSE / 命令），监听 `turn/end` 区分「已完成」与「已停止」、给焦点会话补 `notices`，读取定时任务摘要供 App 防睡眠，写 `~/.dsh-status/bridge.json`，发独立通知，可选拉起 App |
 | `client.js` | Client 半（DSH 渲染进程内，无 UI）：聚合 `uiSession` / `sessions` / `workspaces` 状态推给 Host；长轮询执行 `uiWorkspace.openSession` |
 | `lib/aggregate.js` | 纯函数：状态推导 / 计数 / 快照校验（Host 与测试共用） |
 | `lib/notify.js` | 纯函数：哪些状态变化需要发独立通知 |
@@ -202,6 +202,19 @@ DSH 的 `completionUnread` 只在「跑完时不在主视图」才置位，所�
 需要 App 侧 `dsh-status` **≥ 0.4.3** 才会显示；旧 App 忽略 `notices` / `cancel`，行为不变。
 按 `cancel` 静音提醒需要 App **≥ 0.4.4 build 22**；丢弃「已停止」行/角标需要桥 **≥ 0.1.6**；
 「切回 DSH = 已读」的自动清理需要桥 **≥ 0.1.12**（App 不用更新，收到行消失后的状态即可）。
+
+## 定时任务摘要（防睡眠用）
+
+Host 每 5 秒（心跳）以及收到 `schedule/changed` 事件时调用
+`ScheduleService.list({ active: true, limit: 1 })`，在 `BridgeState.schedules` 里上报
+`{ active, nextRunAt? }`：`active` 是已开启的定时任务数，`nextRunAt` 是最早的下次计划运行时间
+（epoch ms；没有有效时间时省略）。暂停/已结束的任务不计入，读取不会激活任何会话。
+DSH 没有 Schedule 服务或读取失败时省略 `schedules` 字段（App 视为未知）。
+
+App **≥ 0.4.7 build 26** 在用户打开「设置 → 后台 → 定时任务时阻止睡眠」后，依据
+`schedules.active > 0` 保持 `PreventUserIdleSystemSleep` 断言；这只让 Mac 不因闲置而睡眠
+（屏幕仍可关闭、锁屏）。合盖或手动睡眠仍会中断 DSH 宿主，唤醒后由 DSH 按自身规则补投递。
+需要桥 **≥ 0.1.17**；旧桥不下发 `schedules` 时 App 的该开关不生效（但不会有副作用）。
 
 ## 已知限制
 

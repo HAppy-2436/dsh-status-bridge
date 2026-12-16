@@ -11,6 +11,7 @@ import {
   normalizeClientSnapshot,
   noticeStatusFor,
   pruneNotices,
+  summarizeSchedules,
 } from './lib/aggregate.js'
 import { planNotifications } from './lib/notify.js'
 import {
@@ -83,6 +84,9 @@ export function apply(ctx, config = {}) {
   let heartbeatTimer = null
   let appLaunchTimer = null
   let focusPruneTimer = null
+  let scheduleSummary = null
+  let scheduleRefreshRunning = false
+  let scheduleRefreshAgain = false
 
   const origin = ctx.webServer.getOrigin ? ctx.webServer.getOrigin() : `http://127.0.0.1:${ctx.webServer.port}`
   const port = ctx.webServer.port
@@ -471,6 +475,49 @@ export function apply(ctx, config = {}) {
     return [...focusedCompletions.entries()].map(([id, entry]) => ({ id, ...entry }))
   }
 
+  // 定时任务（Schedule）摘要：给 App 判断「有已开启的任务在等待」时是否阻止闲置睡眠。
+  // schedule 是可选服务（不是所有 DSH 版本 / profile 都有），懒读取，读不到就不下发该字段。
+  function scheduleService() {
+    if (typeof ctx.get !== 'function') return undefined
+    const service = ctx.get('schedule')
+    return service && typeof service.list === 'function' ? service : undefined
+  }
+
+  function applyScheduleSummary(next) {
+    const changed = JSON.stringify(next) !== JSON.stringify(scheduleSummary)
+    scheduleSummary = next
+    if (changed) broadcastState()
+  }
+
+  async function refreshScheduleSummary() {
+    if (disposed) return
+    const schedule = scheduleService()
+    if (!schedule) {
+      applyScheduleSummary(null)
+      return
+    }
+    if (scheduleRefreshRunning) {
+      scheduleRefreshAgain = true
+      return
+    }
+    scheduleRefreshRunning = true
+    try {
+      // 只读第一页第一条：total 是已开启任务数，items[0] 是最早的下次运行时间。
+      const result = await schedule.list({ active: true, limit: 1 })
+      if (!disposed) applyScheduleSummary(summarizeSchedules(result))
+    } catch (error) {
+      // 读取失败按「未知」处理（App 不会为此保持唤醒），不打断桥的其他功能。
+      if (!disposed) applyScheduleSummary(null)
+      console.warn('[dsh-status] 读取定时任务失败：', error)
+    } finally {
+      scheduleRefreshRunning = false
+      if (scheduleRefreshAgain && !disposed) {
+        scheduleRefreshAgain = false
+        void refreshScheduleSummary()
+      }
+    }
+  }
+
   function currentState() {
     const enriched = snapshot ? { ...snapshot, sessions: withHostTitles(snapshot.sessions) } : null
     const state = buildBridgeState({
@@ -481,6 +528,7 @@ export function apply(ctx, config = {}) {
       transientSessions: transientSessions(),
       dsh: { pid: process.pid },
       connected: snapshot != null,
+      schedules: scheduleSummary,
       lastPushAt,
       now: Date.now(),
     })
@@ -909,6 +957,7 @@ export function apply(ctx, config = {}) {
       handler: handleRequest,
     })
     const disposeSessionEvent = ctx.on('session/event', onSessionEvent, { global: true })
+    const disposeScheduleEvent = ctx.on('schedule/changed', () => { void refreshScheduleSummary() })
     heartbeatTimer = setInterval(() => {
       // bridge.json 自愈：文件被删除时重写（App 2s 轮询发现路径）
       if (!existsSync(bridgeFile)) writeBridgeFile()
@@ -919,7 +968,9 @@ export function apply(ctx, config = {}) {
           sseClients.delete(response)
         }
       }
+      void refreshScheduleSummary()
     }, HEARTBEAT_MS)
+    void refreshScheduleSummary()
     scheduleAppLaunch()
     if (!appPath) {
       console.info(`[dsh-status] basic notifications active; menu bar app not found. Optional app: ${APP_URL}`)
@@ -937,6 +988,7 @@ export function apply(ctx, config = {}) {
       }
       wechat.queue.length = 0
       try { disposeSessionEvent?.() } catch {}
+      try { disposeScheduleEvent?.() } catch {}
       try { disposeRoute?.() } catch {}
       for (const response of sseClients) {
         try { response.end() } catch {}
