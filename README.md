@@ -240,9 +240,9 @@ earliest next planned run (epoch ms; omitted when unavailable). Paused and ended
 count, and the read never activates a session. When DSH has no Schedule service or the read fails,
 the field is omitted (the app treats it as unknown).
 
-App **>= 0.4.7 build 27** holds `PreventUserIdleSystemSleep` under "Prevent sleep for scheduled
-tasks" only while **plugged in**, `schedules.active > 0`, and `nextRunAt - now <= 10 hours` (an
-overdue delivery counts too). Unplugging, pausing/ending the task, or a next run farther than 10
+App **>= 0.4.7 build 28** holds `PreventUserIdleSystemSleep` under "Prevent sleep for scheduled
+tasks" only while **plugged in**, `schedules.active > 0`, and `nextRunAt - now <= 24 hours` (an
+overdue delivery counts too). Unplugging, pausing/ending the task, or a next run farther than 24
 hours away releases it. This only blocks idle system sleep (the screen may still turn off and
 lock); the app re-evaluates when a next run enters that window. Closing the lid or manual sleep
 still suspends the DSH host, and DSH catches up on missed deliveries after wake. Requires bridge
