@@ -35,7 +35,9 @@
 ## 前置条件
 
 - macOS（通知与配套 App 都需要；Host 桥本身是纯 Node.js）
-- DSH desktop **0.4.0-rc.1** 及以上（0.4.x 系列）。
+- DSH desktop **0.2.2-rc.2** 及以上、直至 0.4.x 系列（已在 `0.4.0-rc.1` 实机验证，
+  此前在 `0.2.3-alpha.2` 实测）。0.2.2-rc.2 改了路由准入、服务注入校验与会话状态服务，
+  更早的 0.2.x 无法运行本插件。
   0.2.2-rc.2 改了路由准入、服务注入校验与会话状态服务，更早的 0.2.x 无法运行本插件。
 - Node.js **>= 20**（DSH 自带，无需手动安装）
 - 配套 App **可选**：不装 App 也能收到基础系统通知；装
@@ -149,17 +151,22 @@ App 路径按以下顺序探测，把第一个存在的路径写进 `bridge.json
 
 | DSH | 状态 |
 | --- | --- |
-| `0.4.0-rc.1` | 实机验证通过 |
-| 低于 `0.4.0-rc.1` 或 `>= 0.5.0-0` | 桥 0.1.18+ 不支持（见 `engines.dsh`） |
+| `0.4.0-rc.1` | 桥 0.1.18 实机验证通过 |
+| `0.3.0-rc.2` | 桥 0.1.16 实机验证通过（所用 API 相同） |
+| `0.2.3-alpha.2` | 实机验证通过 |
+| `0.2.2-rc.2` – `0.2.2-rc.5` | 预期可用（API 相同，未实机验证） |
+| 低于 `0.2.2-rc.2` 或 `>= 0.5.0-0` | 不支持（见 `engines.dsh`） |
 
-DSH 0.4 把 Cordis 关联服务键名从 `.` 改为 `:`。桥因此把准入子 fiber 声明的依赖改为
-`connection:authentication`，Client 半的注入改为 `uiSession:sessionStatus`。DSH 0.2.2-rc.2
-起服务读取按调用方 fiber 的 `inject` 鉴权，所以 `admit` 仍放在该子 fiber 里调用。
-仍使用 DSH 0.2.x/0.3.x 的 profile 可以继续使用较早的桥版本。
+DSH 0.2.3 起 web server 的默认准入变成 `required`。桥因此显式用 `auth: 'anonymous'`
+注册路由，并在 handler 内自己鉴权（原生 App 用回环 `Host` + Bearer token，浏览器半用
+`connection.admit`）。DSH 0.2.2-rc.2 起服务读取按调用方 fiber 的 `inject` 鉴权，所以
+`admit` 放在声明了 `connection.authentication` 的子 fiber 里调用，Client 半的 `inject`
+里则声明 `uiSession.sessionStatus`。0.1.8 之前的版本缺匿名准入或服务注入，在 0.2.3+ 上
+会表现为「连接不上」或「连上但没有会话行」。
 
-web 路由仍显式使用 `auth: 'anonymous'`，在 handler 内自己鉴权（原生 App 用回环 `Host` +
-Bearer token，浏览器半用 `connection.admit`）。0.1.8 之前的版本缺匿名准入或服务注入，
-在 0.2.3+ 上会表现为「连接不上」或「连上但没有会话行」。
+DSH 0.4 把 Cordis 关联服务键名从 `.` 改为 `:`，但目前仍会静默规范化旧的 `.` 键名。
+桥 0.1.18 刻意保留旧声明，让同一个版本覆盖 DSH 0.2.2-rc.2 到 0.4.x；等 DSH 移除这层
+兼容后再迁移。
 
 ## 会话过滤
 

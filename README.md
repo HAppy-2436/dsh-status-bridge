@@ -40,7 +40,10 @@ The plugin has two halves:
 
 - macOS for notifications and for the companion app (the host bridge itself is
   plain Node.js)
-- DSH desktop **0.4.0-rc.1** or newer in the 0.4.x line.
+- DSH desktop **0.2.2-rc.2** or newer up to the 0.4.x line (verified on
+  `0.4.0-rc.1` and earlier on `0.2.3-alpha.2`). 0.2.2-rc.2 changed route
+  admission, service-inject checks, and the Session status service; earlier
+  0.2.x releases cannot run this plugin.
   0.2.2-rc.2 changed route admission, service-inject checks, and the Session
   status service; earlier 0.2.x releases cannot run this plugin.
 - Node.js **>= 20** (bundled with DSH, nothing to install manually)
@@ -166,19 +169,26 @@ ignores unknown keys, so plugin and app can be upgraded independently.
 
 | DSH | Status |
 | --- | --- |
-| `0.4.0-rc.1` | verified on device |
-| older than `0.4.0-rc.1` or `>= 0.5.0-0` | unsupported by bridge 0.1.18+ (declared in `engines.dsh`) |
+| `0.4.0-rc.1` | verified on device with bridge 0.1.18 |
+| `0.3.0-rc.2` | verified on device with bridge 0.1.16 (same APIs) |
+| `0.2.3-alpha.2` | verified on device |
+| `0.2.2-rc.2` – `0.2.2-rc.5` | expected to work (same APIs, not verified on device) |
+| older than `0.2.2-rc.2` or `>= 0.5.0-0` | unsupported (declared in `engines.dsh`) |
 
-DSH 0.4 renamed Cordis associated service keys from `.` to `:`. The bridge
-therefore declares `connection:authentication` for the admission child fiber and
-`uiSession:sessionStatus` in its client half. DSH 0.2.2-rc.2+ reads services
-against the calling fiber's `inject`, so `admit` runs inside that child fiber.
-Earlier bridge releases remain available for DSH 0.2.x/0.3.x profiles.
+DSH 0.2.3 made web server admission default to `required`. The bridge therefore
+registers its route with `auth: 'anonymous'` and keeps authenticating inside the
+handler (loopback `Host` + bearer token for the app, `connection.admit` for the
+browser half). Since DSH 0.2.2-rc.2 reads services against the calling fiber's
+`inject`, that `admit` call runs inside a child fiber declaring
+`connection.authentication`, and the client half injects
+`uiSession.sessionStatus` together with the other Session services.
+Plugin versions before 0.1.8 miss the anonymous admission or the injection and
+appear as "cannot connect" on 0.2.3+.
 
-The web route still declares `auth: 'anonymous'` and authenticates inside the
-handler: loopback `Host` + bearer token for the app, `connection.admit` for the
-browser half. Plugin versions before 0.1.8 miss the anonymous admission or the
-injection and appear as "cannot connect" on 0.2.3+.
+DSH 0.4 renamed Cordis associated service keys from `.` to `:`, but still
+silently normalizes the old `.` keys. Bridge 0.1.18 deliberately keeps the old
+declarations so one release covers DSH 0.2.2-rc.2 through 0.4.x; the keys will
+be migrated when DSH removes that compatibility layer.
 
 ## Session filtering
 

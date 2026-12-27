@@ -170,8 +170,9 @@ test('Host 桥：bridge.json / 鉴权 / 状态合并 / 命令 / SSE / 卸载', a
 
     // DSH 0.2.3 起 webServer 默认 auth='required'；桥必须显式 anonymous，自己校验 token / admit
     assert.equal(fake.routes.get('/dsh-status')?.auth, 'anonymous')
-    // DSH 0.2.2-rc.2 起 admit 需要在声明了 connection:authentication 的 fiber 里调用
-    assert.deepEqual(fake.injectCalls[0], ['connection', 'connection:authentication'])
+    // DSH 0.2.2-rc.2 起 admit 需要在声明了 connection.authentication 的 fiber 里调用
+    // （DSH 0.4 仍会把旧 `.` 键静默规范化为 `:`，以保持对 0.2–0.4 的兼容）
+    assert.deepEqual(fake.injectCalls[0], ['connection', 'connection.authentication'])
 
     // /dsh-status 命令：状态报告 + 可选 App 的提示
     const commandDefinition = fake.commandDefs.get('dsh-status')

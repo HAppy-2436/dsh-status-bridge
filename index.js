@@ -62,7 +62,7 @@ export function apply(ctx, config = {}) {
   const token = randomBytes(32).toString('hex')
   const startedAt = Date.now()
   // DSH 0.2.2-rc.2 起，服务读取按「调用方 fiber 的 inject」鉴权：Connection.admit 内部要读
-  // connection:authentication，直接调用会抛 `cannot get property "connection:authentication"
+  // connection.authentication，直接调用会抛 `cannot get property "connection.authentication"
   // without inject`，浏览器半的请求全部 401。把这次调用放进声明了该服务的子 fiber；
   // 老版本（没有这个服务）子 fiber 保持 pending，回退到直接调用。
   let admitBrowserRequest = (request) => ctx.connection.admit(request)
@@ -934,7 +934,8 @@ export function apply(ctx, config = {}) {
 
   if (typeof ctx.inject === 'function') {
     ctx.effect(() => {
-      const admissionFiber = ctx.inject(['connection', 'connection:authentication'], (admitCtx) => {
+      // DSH 0.4 仍把旧的 `.` 关联服务键名静默规范化为 `:`，所以沿用旧键可同时兼容 0.2–0.4。
+      const admissionFiber = ctx.inject(['connection', 'connection.authentication'], (admitCtx) => {
         admitBrowserRequest = (request) => admitCtx.connection.admit(request)
       })
       return () => {

@@ -18,8 +18,8 @@ window.__ModuleLoader__.load({
     return {
       // DSH 0.2.2-rc.2 起 `uiSession.sessionStatus` 是独立服务：不注入就读取会抛
       // "cannot get property ... without inject"，apply 直接失败 → 一条状态都不上报。
-      // DSH 0.4 起关联服务键名用 `:` 分隔（旧 `.` 仅保留静默兼容，后续会移除）。
-      inject: ['uiSession', 'uiSession:sessionStatus', 'sessions', 'workspaces', 'uiWorkspace'],
+      // DSH 0.4 仍静默规范化旧的 `.` 关联服务键名，保留旧键可同时兼容 0.2–0.4。
+      inject: ['uiSession', 'uiSession.sessionStatus', 'sessions', 'workspaces', 'uiWorkspace'],
       apply(ctx) {
         const runtime = {
           stopped: false,

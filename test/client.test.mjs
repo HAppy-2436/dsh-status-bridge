@@ -41,7 +41,7 @@ test('Client 半：聚合快照 + 过滤 + 长轮询跳转', async () => {
     await import('../client.js')
     assert.equal(captured.module.id, 'dsh-status-bridge')
     const module = captured.module.factory()
-    assert.ok(module.inject.includes('uiSession:sessionStatus'), '应使用 0.4 的冒号关联服务键名')
+    assert.ok(module.inject.includes('uiSession.sessionStatus'), '保留旧键以兼容 DSH 0.2–0.4（0.4 会静默规范化）')
 
     const sessionStatus = new Map([
       ['session-1', { running: false, completionUnread: false, pendingInteraction: { kind: 'question', questions: [{ title: '示例问题' }] } }],
