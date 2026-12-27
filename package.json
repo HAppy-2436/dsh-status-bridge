@@ -1,6 +1,6 @@
 {
   "name": "dsh-status-bridge",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "description": "Menu bar status + notifications for DeepSeek Harness: see running and waiting sessions at a glance, and get notified when one needs you. Pairs with the free DSH Status app.",
   "type": "module",
   "license": "MIT",
@@ -74,7 +74,7 @@
   },
   "engines": {
     "node": ">=20",
-    "dsh": ">=0.2.2-rc.2 <0.3.0"
+    "dsh": ">=0.4.0-rc.1 <0.5.0-0"
   },
   "bin": {
     "dsh-status-wechat-login": "./scripts/wechat-login.mjs"
