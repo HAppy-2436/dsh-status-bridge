@@ -147,15 +147,42 @@ window.__ModuleLoader__.load({
 
 // ---------- 聚合 ----------
 
-function titleOf(item, listSnapshot, sessionId, requestTitleRefresh) {
+function titleOf(item, listSnapshot, sessionId, requestTitleRefresh, catalogInfo = null) {
   const projectionValues = item?.projectionValues
     ?? listSnapshot.projectionsBySession?.[sessionId]?.values
   const rawTitle = typeof item?.title === 'string' && item.title.trim() !== ''
     ? item.title
     : projectionValues?.title
   const title = typeof rawTitle === 'string' ? rawTitle : ''
-  if (title.trim() === '') requestTitleRefresh(sessionId)
-  return title
+  if (title.trim() !== '') return title
+  // DSH 0.4 起子智能体的名称不写在 title 投影里：列表行用 displayTitle（= title ?? catalog.label ?? id），
+  // 父会话的 subagentCatalog 和子会话自身的 subagent 投影都带 descriptor 的 label / name。
+  const label = subagentLabelOf(item, projectionValues, sessionId, catalogInfo?.get(sessionId))
+  if (label !== null) return label
+  requestTitleRefresh(sessionId)
+  return ''
+}
+
+function subagentLabelOf(item, projectionValues, sessionId, catalogEntry) {
+  const isSubagent = item?.origin === 'subagent'
+    || item?.parentSessionId != null
+    || item?.parentId != null
+    || catalogEntry !== undefined
+  if (!isSubagent) return null
+  const rawProjection = projectionValues?.subagent
+  const identity = rawProjection && typeof rawProjection === 'object' && 'identity' in rawProjection
+    ? rawProjection.identity
+    : rawProjection
+  const displayTitle = typeof item?.displayTitle === 'string' && item.displayTitle !== sessionId
+    ? item.displayTitle
+    : null
+  return firstNonEmpty([
+    identity?.label,
+    identity?.name,
+    catalogEntry?.label,
+    catalogEntry?.name,
+    displayTitle,
+  ])
 }
 
 function buildSnapshot(ctx, requestTitleRefresh = () => {}) {
@@ -168,6 +195,22 @@ function buildSnapshot(ctx, requestTitleRefresh = () => {}) {
   const workspaceSnapshot = ctx.workspaces?.list?.getSnapshot?.() ?? {}
   const workspaces = Array.isArray(workspaceSnapshot.items) ? workspaceSnapshot.items : []
   const archived = new Set(workspaceSnapshot.archivedSessionIds ?? [])
+
+  // 子智能体名称兜底：DSH 0.4 的 byId 子行带 displayTitle（来自 catalog.label），
+  // 未加载到 byId 时也能从各父会话的 subagentCatalog 取到 label / name。
+  const catalogInfo = new Map()
+  for (const [parentId, projection] of Object.entries(listSnapshot.projectionsBySession ?? {})) {
+    const catalog = projection?.values?.subagentCatalog
+    if (!Array.isArray(catalog)) continue
+    for (const child of catalog) {
+      if (!child || typeof child.id !== 'string') continue
+      catalogInfo.set(child.id, {
+        parentId,
+        label: typeof child.label === 'string' ? child.label : '',
+        name: typeof child.name === 'string' ? child.name : '',
+      })
+    }
+  }
 
   const sessionWorkspace = new Map()
   const workspaceTitles = new Map()
@@ -199,7 +242,7 @@ function buildSnapshot(ctx, requestTitleRefresh = () => {}) {
     const workspaceId = sessionWorkspace.get(id) ?? null
     focused.push({
       id,
-      title: titleOf(item, listSnapshot, id, requestTitleRefresh),
+      title: titleOf(item, listSnapshot, id, requestTitleRefresh, catalogInfo),
       workspaceId,
       workspaceTitle: workspaceId
         ? workspaceTitles.get(workspaceId) ?? null
@@ -215,8 +258,9 @@ function buildSnapshot(ctx, requestTitleRefresh = () => {}) {
     if (item?.blank === true) continue
 
     // Client 行用 parentId/origin，Host 摘要用 parentSessionId
-    const parentId = item?.parentSessionId ?? item?.parentId ?? null
-    const isSubagent = item?.origin === 'subagent' || parentId !== null
+    const catalogEntry = catalogInfo.get(sessionId)
+    const parentId = item?.parentSessionId ?? item?.parentId ?? catalogEntry?.parentId ?? null
+    const isSubagent = item?.origin === 'subagent' || parentId !== null || catalogEntry !== undefined
 
     const pending = normalizePending(status.pendingInteraction)
     const running = status.running === true
@@ -228,7 +272,7 @@ function buildSnapshot(ctx, requestTitleRefresh = () => {}) {
       subagents.push({
         id: sessionId,
         parentId,
-        title: titleOf(item, listSnapshot, sessionId, requestTitleRefresh),
+        title: titleOf(item, listSnapshot, sessionId, requestTitleRefresh, catalogInfo),
         running,
         unread,
         pending,
@@ -242,7 +286,7 @@ function buildSnapshot(ctx, requestTitleRefresh = () => {}) {
       ? workspaceTitles.get(workspaceId) ?? null
       : folderTitle(item?.cwd)
 
-    const title = titleOf(item, listSnapshot, sessionId, requestTitleRefresh)
+    const title = titleOf(item, listSnapshot, sessionId, requestTitleRefresh, catalogInfo)
 
     sessions.push({
       id: sessionId,

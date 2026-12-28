@@ -151,7 +151,7 @@ App 路径按以下顺序探测，把第一个存在的路径写进 `bridge.json
 
 | DSH | 状态 |
 | --- | --- |
-| `0.4.0-rc.1` | 桥 0.1.18 实机验证通过 |
+| `0.4.0-rc.1` | 桥 0.1.19 实机验证通过 |
 | `0.3.0-rc.2` | 桥 0.1.16 实机验证通过（所用 API 相同） |
 | `0.2.3-alpha.2` | 实机验证通过 |
 | `0.2.2-rc.2` – `0.2.2-rc.5` | 预期可用（API 相同，未实机验证） |
@@ -165,7 +165,7 @@ DSH 0.2.3 起 web server 的默认准入变成 `required`。桥因此显式用 `
 会表现为「连接不上」或「连上但没有会话行」。
 
 DSH 0.4 把 Cordis 关联服务键名从 `.` 改为 `:`，但目前仍会静默规范化旧的 `.` 键名。
-桥 0.1.18 刻意保留旧声明，让同一个版本覆盖 DSH 0.2.2-rc.2 到 0.4.x；等 DSH 移除这层
+桥 0.1.18 起刻意保留旧声明，让同一个版本覆盖 DSH 0.2.2-rc.2 到 0.4.x；等 DSH 移除这层
 兼容后再迁移。
 
 ## 会话过滤
@@ -184,6 +184,11 @@ DSH 0.4 把 Cordis 关联服务键名从 `.` 改为 `:`，但目前仍会静默�
 - Client 半发现标题为空时，主动调用 `ctx.sessions.refreshProjections(sessionId)`（每会话最多重试 3 次）；
 - Host 桥对**运行中会话**额外用 live Agent 的 `sessionProjections.stateOf(session, 'title')` 兜底；
 - 仍拿不到时 App 显示「未命名会话」。
+
+子智能体通常没有可用的 `title` 投影（DSH 0.4 起名称放在子智能体的 descriptor 里）。桥 0.1.19
+会依次尝试：`projectionValues.subagent` 的 `label` / `name` → 父会话 `subagentCatalog` 中对应条目的
+`label` / `name` → 列表行的 `displayTitle`（DSH 自己用 `title ?? catalog.label ?? id` 算出的显示标题）。
+这些都没有时才返回空串，由 App 显示「子智能体」。
 
 ## 焦点会话的完成提醒
 

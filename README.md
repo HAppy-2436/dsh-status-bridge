@@ -169,7 +169,7 @@ ignores unknown keys, so plugin and app can be upgraded independently.
 
 | DSH | Status |
 | --- | --- |
-| `0.4.0-rc.1` | verified on device with bridge 0.1.18 |
+| `0.4.0-rc.1` | verified on device with bridge 0.1.19 |
 | `0.3.0-rc.2` | verified on device with bridge 0.1.16 (same APIs) |
 | `0.2.3-alpha.2` | verified on device |
 | `0.2.2-rc.2` – `0.2.2-rc.5` | expected to work (same APIs, not verified on device) |
@@ -186,9 +186,9 @@ Plugin versions before 0.1.8 miss the anonymous admission or the injection and
 appear as "cannot connect" on 0.2.3+.
 
 DSH 0.4 renamed Cordis associated service keys from `.` to `:`, but still
-silently normalizes the old `.` keys. Bridge 0.1.18 deliberately keeps the old
-declarations so one release covers DSH 0.2.2-rc.2 through 0.4.x; the keys will
-be migrated when DSH removes that compatibility layer.
+silently normalizes the old `.` keys. Bridge 0.1.18 and later deliberately keep
+the old declarations so one release covers DSH 0.2.2-rc.2 through 0.4.x; the keys
+will be migrated when DSH removes that compatibility layer.
 
 ## Session filtering
 
@@ -210,6 +210,13 @@ empty):
 - the host bridge falls back to the live agent's
   `sessionProjections.stateOf(session, 'title')` for running sessions;
 - the app shows "Untitled session" when nothing is available.
+
+Subagents usually have no usable `title` projection (since DSH 0.4 their name lives
+in the subagent descriptor). Bridge 0.1.19 tries, in order:
+`projectionValues.subagent`'s `label` / `name`, then the matching entry in the parent
+session's `subagentCatalog` (`label` / `name`), then the list row's `displayTitle`
+(DSH's own `title ?? catalog.label ?? id`). Only when none of those exist does it
+return an empty string, and the app shows "子智能体".
 
 ## Focus-session completion alerts
 

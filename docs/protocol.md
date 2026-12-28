@@ -118,6 +118,9 @@ App 据此弹一次通知；**notice 不产生面板行、不计入 counts / 角
 ```
 
 > 子智能体不参与 `counts` / 菜单栏图标 / 通知；面板里缩进显示在父会话下方，点击打开父会话。
+> `title` 优先用会话标题；没有标题投影时桥 0.1.19 依次取 `projectionValues.subagent` 的
+> `label` / `name`、父会话 `subagentCatalog` 条目的 `label` / `name`、列表行 `displayTitle`
+> （DSH 0.4 起常见），都为未知时为空串，App 显示「子智能体」。
 
 ### SessionRow
 
